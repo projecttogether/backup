@@ -14,7 +14,8 @@ import { startWorker, type Stop } from "./worker";
  * One entry point for every process. APP_ROLE selects what runs:
  *   all      web app and worker (default, simplest deployment)
  *   web      web app, API and the agents' uploads
- *   worker   schedules, Google Drive, S3 bucket, Personio and Gmail backups, upkeep, alerts
+ *   worker   schedules, the backups of Google Drive, Gmail, Personio, S3 buckets,
+ *            GitHub and HubSpot, upkeep, alerts
  *   migrate  apply database migrations, then exit
  */
 async function main() {
