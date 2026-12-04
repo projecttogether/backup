@@ -115,7 +115,7 @@ describe("the worker", () => {
     expect(upkeep!.error).toMatch(/Set up the target/);
   });
 
-  it("queues a scheduled run again after a restart, once", async () => {
+  it("queues a scheduled run again once that a crashed worker left running", async () => {
     const [scheduled] = await getDb()
       .insert(runs)
       .values({ kind: "self", sourceId: null, trigger: "schedule", status: "running", startedAt: new Date() })
@@ -164,7 +164,7 @@ describe("the worker", () => {
     });
   });
 
-  it("stops the run when the worker stops, and queues it again", async () => {
+  it("stops the run when the worker stops, and queues it again each time, whatever its trigger", async () => {
     const admin = await createUser();
     await setUpTarget(admin);
     // A pg_dump that takes long: the worker stops while restic reads it. Like a real
@@ -177,28 +177,37 @@ describe("the worker", () => {
     process.env.PG_DUMP_BINARY = slow;
     resetConfigForTests();
     try {
+      // An admin's "Back up now": a deploy is no reason for it to fail.
       const [queued] = await getDb()
         .insert(runs)
-        .values({ kind: "self", sourceId: null, trigger: "schedule" })
+        .values({ kind: "self", sourceId: null, trigger: "manual" })
         .returning();
-      const stop = new AbortController();
-      const executing = executeNext(getDb(), stop.signal);
-      await eventually(async () => {
-        const [run] = await getDb().select().from(runs).where(eq(runs.id, queued!.id));
-        return run!.log.some((line) => line.endsWith("Dumping this app's database")) ? true : undefined;
-      });
-      // Give restic a moment to start pg_dump and take its lock.
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      stop.abort();
-      expect(await executing).toBe(false);
-      const [run] = await getDb().select().from(runs).where(eq(runs.id, queued!.id));
-      expect(run).toMatchObject({ status: "queued", trigger: "retry", error: null });
-      expect(run!.log.join("\n")).toMatch(/The worker stopped during the run; queued again/);
-      // restic stopped cleanly: it left no lock that would hold back the next run.
-      const locks = await runRestic(await openRepository(getDb()), ["list", "locks", "--no-lock"]);
-      expect(locks.stdout.trim()).toBe("");
-      // A stopped worker claims nothing more.
-      expect(await executeNext(getDb(), stop.signal)).toBe(false);
+      const runOf = async () => (await getDb().select().from(runs).where(eq(runs.id, queued!.id)))[0]!;
+      // Two deploys, one after the other, while the run executes.
+      for (const deploy of [1, 2]) {
+        const stop = new AbortController();
+        const executing = executeNext(getDb(), stop.signal);
+        await eventually(async () => {
+          const run = await runOf();
+          const dumping = run.log.filter((line) => line.endsWith("Dumping this app's database"));
+          return run.status === "running" && dumping.length === deploy ? true : undefined;
+        });
+        // Give restic a moment to start pg_dump and take its lock.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        stop.abort();
+        expect(await executing).toBe(false);
+        const run = await runOf();
+        expect(run).toMatchObject({ status: "queued", trigger: "manual", startedAt: null, error: null });
+        const requeued = run.log.filter((line) =>
+          line.endsWith("The worker stopped during the run; queued again"),
+        );
+        expect(requeued).toHaveLength(deploy);
+        // restic stopped cleanly: it left no lock that would hold back the next run.
+        const locks = await runRestic(await openRepository(getDb()), ["list", "locks", "--no-lock"]);
+        expect(locks.stdout.trim()).toBe("");
+        // A stopped worker claims nothing more.
+        expect(await executeNext(getDb(), stop.signal)).toBe(false);
+      }
     } finally {
       process.env.PG_DUMP_BINARY = fast;
       resetConfigForTests();

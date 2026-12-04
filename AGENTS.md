@@ -75,9 +75,10 @@ scripts/           build helpers, the public repository check
 - **Snapshots by tag:** select and group a source's snapshots by its tag
   (`source:<id>`), never by host. A taken-over repository holds snapshots
   with another host name than `SNAPSHOT_HOST`.
-- **Restarts:** a deploy may restart `web` and `worker` at any time. A
-  scheduled run that a restart interrupted is queued again, once
-  (`endInterruptedRuns`); keep that when changing how runs start or end.
+- **Restarts:** a deploy may restart `web` and `worker` at any time. A run
+  that a deploy stops (`SIGTERM`) is queued again, whatever its trigger and
+  however often; a scheduled run that a crash left running is queued again
+  once (`endInterruptedRuns`). Keep that when changing how runs start or end.
 - **Secrets** (S3 keys, the repository password, service account keys,
   client secrets, the SMTP password) are stored with `encryptSecret`
   (`ENCRYPTION_KEY`), never returned (the API shows hints) and never logged.

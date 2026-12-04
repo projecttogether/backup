@@ -56,38 +56,51 @@ summary.
   2 hours fails.
 - **Cancelling** a queued run ends it at once; a running one stops within
   seconds (its process checks).
-- **Restarts** ([below](#restarts-and-deploys)): a scheduled run that a
-  restart interrupted is queued again, once.
+- **Restarts** ([below](#restarts-and-deploys)): a run that a deploy
+  stopped is queued again, each time; a scheduled run that a crash
+  interrupted, once.
 
 ## Restarts and deploys
 
 A deploy can restart `web` and `worker` at any time, also in the middle of a
-backup, so a restart must not cost a day's backup. `endInterruptedRuns`
-(`runs/service.ts`) ends the runs a restart interrupted: a run with the
-trigger `schedule` goes back into the queue with the trigger `retry`, a new
-`queuedAt` and a line in its log; a run an admin asked to cancel ends as
-cancelled; any other run (`manual`, or a `retry` interrupted again) fails.
-So each scheduled run is repeated at most once, and restic's deduplication
-keeps the second try cheap: it stores only what the first one did not.
+backup, and deploys can follow each other closely, so a deploy must never
+fail a backup. `endInterruptedRuns` (`runs/service.ts`) ends the runs a
+restart interrupted; a run an admin asked to cancel ends as cancelled. The
+others depend on how the run lost its process (`Interruption`):
+
+- **`stopped`**: its process stopped it for a restart (`web` or `worker` got
+  `SIGTERM`, or the agent was stopped). The run did not cause that: it goes
+  back into the queue with its trigger as it was, a new `queuedAt` and a
+  line in its log, however often that happens, also a `manual` one.
+- **`lost`**: its process ended without stopping it (a crash, `SIGKILL`), or
+  the agent restarted during its upload. The run may be the cause and would
+  end its process again and again: a run with the trigger `schedule` goes
+  back into the queue once, with the trigger `retry`; any other run
+  (`manual`, or a `retry` interrupted again) fails.
+
+restic's deduplication keeps the next try cheap: it stores only what the
+earlier one did not, and an outline (below) goes on from its last saved
+part.
 
 - **The worker** stops on `SIGTERM`: the run it executes stops (restic gets
   `SIGINT`, saves no snapshot and removes its locks) and is queued again
-  (`executeRun` with the worker's stop signal); the worker claims nothing
-  more. When it starts, `failInterruptedRuns(db, "restart")` queues again
+  (`executeRun` with the worker's stop signal, `stopped`); the worker claims
+  nothing more. When it starts, `failInterruptedRuns(db, "restart")` ends
   what a process that ended without stopping (a crash, `SIGKILL`) left
-  running. Before each claim, `failInterruptedRuns(db, "lost_end")` fails a
+  running (`lost`). Before each claim, `failInterruptedRuns(db, "lost_end")` fails a
   run whose end the database did not take: that is no restart.
 - **`web`** stops on `SIGTERM`: uploads that completed get 20 seconds to
   save their snapshot, the others stop and their runs are queued again
-  (`abortAllUploads`); a stopping process hands out no job. When it starts,
-  `failOrphanedUploads` queues again the uploads a process left running.
+  (`abortAllUploads`, `stopped`); a stopping process hands out no job. When
+  it starts, `failOrphanedUploads` ends the uploads a process left running
+  (`lost`).
   The agent then gets `410` for its next part, goes back to polling, and the
   next poll hands out the same job (same id) again.
 - **The agent:** an agent that is stopped during its upload (an update)
-  reports `fail` with "The agent was stopped" (`AGENT_STOPPED_MESSAGE`); one
-  that was killed polls while its upload is open. Both end the upload and
-  queue the run again; the poll hands it out at once. Any other `fail` of
-  the agent fails the run.
+  reports `fail` with "The agent was stopped" (`AGENT_STOPPED_MESSAGE`):
+  `stopped`. One that was killed polls while its upload is open: `lost`.
+  Both end the upload; a run queued again is handed out by the next poll.
+  Any other `fail` of the agent fails the run.
 - **The upkeep** stays sound: a queued `maintenance` still waits until no
   backup runs, and `queueUpkeep` queues no second one while one is queued
   again. An interrupted `restic prune` leaves the repository consistent; the

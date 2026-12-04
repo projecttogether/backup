@@ -121,15 +121,33 @@ export async function finishRun(db: DbOrTx, runId: string, outcome: RunOutcome):
 }
 
 /**
+ * How a run lost its process:
+ *
+ * - `stopped`: its process stopped it for a restart: a deploy stops `web`
+ *   or `worker` (`SIGTERM`), or the agent was stopped (its update). The run
+ *   did not cause that, so it goes back into the queue whatever its trigger,
+ *   each time: frequent deploys never fail a backup.
+ * - `lost`: its process ended without stopping it (a crash, a kill), or the
+ *   agent restarted during its upload. The run may be the cause and would
+ *   then end its process again and again: a scheduled run goes back once
+ *   (its trigger becomes `retry`), any other fails.
+ */
+export type Interruption = "stopped" | "lost";
+
+/**
  * Ends runs that a restart interrupted: they count as running, but no
  * process runs them any more (`where` picks them among the running runs).
- * A scheduled run goes back into the queue, once: its trigger becomes
- * `retry`, so a retry that a restart interrupts too fails. A deploy thus
- * never costs a day's backup, and restic's deduplication keeps the second
- * try cheap. A run an admin asked to cancel ends as cancelled; any other
- * fails with `error`. Returns the runs queued again.
+ * They go back into the queue as `interruption` says, and restic's
+ * deduplication keeps the next try cheap. A run an admin asked to cancel
+ * ends as cancelled; any other fails with `error`. Returns the runs queued
+ * again.
  */
-export async function endInterruptedRuns(db: DbOrTx, where: SQL, error: string): Promise<string[]> {
+export async function endInterruptedRuns(
+  db: DbOrTx,
+  where: SQL,
+  error: string,
+  interruption: Interruption,
+): Promise<string[]> {
   const running = and(eq(runs.status, "running"), where);
   // One transaction: a run queued again becomes claimable only once the others are ended, so
   // an agent cannot claim it in between and see it failed by the last update.
@@ -138,11 +156,15 @@ export async function endInterruptedRuns(db: DbOrTx, where: SQL, error: string):
       .update(runs)
       .set({ status: "cancelled", finishedAt: sql`now()`, error: "Cancelled by an admin" })
       .where(and(running, eq(runs.cancelRequested, true)));
-    const queued = await tx
-      .update(runs)
-      .set({ status: "queued", trigger: "retry", queuedAt: sql`now()`, startedAt: null, upload: null })
-      .where(and(running, eq(runs.trigger, "schedule")))
-      .returning({ id: runs.id });
+    const again = { status: "queued", queuedAt: sql`now()`, startedAt: null, upload: null } as const;
+    const queued =
+      interruption === "stopped"
+        ? await tx.update(runs).set(again).where(running).returning({ id: runs.id })
+        : await tx
+            .update(runs)
+            .set({ ...again, trigger: "retry" })
+            .where(and(running, eq(runs.trigger, "schedule")))
+            .returning({ id: runs.id });
     await tx
       .update(runs)
       .set({ status: "failed", finishedAt: sql`now()`, error: error.slice(0, 1000) })
