@@ -271,14 +271,14 @@ export class HubSpotClient {
         continue;
       }
       if (response.status === 429) {
+        // Every request waits, from the headers on (the body may be slow): HubSpot counts them together.
+        this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + (retryAfterMs(response) ?? 10_000));
         const body = (await response.json().catch(() => null)) as { policyName?: unknown } | null;
         if (/daily/i.test(String(body?.policyName ?? ""))) {
           throw new HubSpotError("HubSpot's daily API limit is used up; the next backup tries again", 429);
         }
         if (attempt >= 8)
           throw new HubSpotError("HubSpot kept answering that there are too many requests", 429);
-        // Every request waits: HubSpot counts them together.
-        this.cooldownUntil = Math.max(this.cooldownUntil, this.now() + (retryAfterMs(response) ?? 10_000));
         continue;
       }
       if (response.status >= 500 && attempt < 5) {
@@ -445,7 +445,9 @@ export class HubSpotClient {
    * the batch read: a record with more pages is asked for again with its
    * cursor. Hands them on in the order of `ids` (sorted), each group as soon
    * as the records before it are complete; records without any are left
-   * out. An answer with an error other than "not found" fails the read.
+   * out. An answer with an error other than "not found", a 207 that leaves
+   * out a record without saying it was not found, or a record not found
+   * between its pages fails the read.
    */
   async associations(
     from: string,
@@ -476,10 +478,13 @@ export class HubSpotClient {
         if (after === asked.get(id)) throw new HubSpotError(`HubSpot sent the same page twice to ${what}`);
         next.push({ id, after });
       }
-      // A record asked for again with its cursor must answer (or be gone).
-      if (!first && [...asked.keys()].some((id) => !answered.has(id) && !gone.has(id))) {
-        throw new HubSpotError(`HubSpot could not ${what} completely`);
-      }
+      // A first 200 leaves out records without associations; a 207 must account for each (an answer,
+      // or "not found"). A record asked for again with its cursor must answer: gone since, its
+      // earlier pages are not all of it.
+      const complete = first
+        ? !answer.multiStatus || [...asked.keys()].every((id) => answered.has(id) || gone.has(id))
+        : gone.size === 0 && [...asked.keys()].every((id) => answered.has(id));
+      if (!complete) throw new HubSpotError(`HubSpot could not ${what} completely`);
       first = false;
       inputs = next;
       const open = new Set(next.map((input) => input.id));

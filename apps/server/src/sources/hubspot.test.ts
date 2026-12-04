@@ -528,14 +528,14 @@ describe("the HubSpot export", () => {
       records: { contacts: [1, 2, 3], companies: [7], deals: [8] },
       associations: { "contacts-companies": { 1: [7] }, "contacts-deals": { 1: [8] } },
       associationErrors: {
-        // A record HubSpot did not find, named in the error's context: explained.
+        // Records HubSpot did not find, named in the error's context: explained.
         "contacts-deals": [
           {
             status: "error",
             category: "OBJECT_NOT_FOUND",
             subCategory: "crm.associations.NO_ASSOCIATIONS_FOUND",
-            context: { fromObjectId: ["2"] },
-            message: "No deal is associated with contact 2.",
+            context: { fromObjectId: ["2", "3"] },
+            message: "No deal is associated with contacts 2 and 3.",
           },
         ],
         // Anything else: the answer is incomplete.
@@ -553,6 +553,63 @@ describe("the HubSpot export", () => {
     expect(listing.keep!("associations/contacts-companies/from-1.ndjson")).toBe(true);
     expect(paths).toContain("associations/contacts-deals/from-1.ndjson");
     expect(listing.keep!("associations/contacts-deals/from-1.ndjson")).toBe(false);
+  });
+
+  it("keeps a pair's folder when a 207 of associations leaves out a record it does not say it did not find", async () => {
+    const fake = fakeHubSpot({
+      records: { contacts: [1, 2, 3], deals: [8] },
+      associations: { "contacts-deals": { 1: [8] } },
+      // Contact 3 is neither answered nor named.
+      associationErrors: {
+        "contacts-deals": [
+          { status: "error", category: "OBJECT_NOT_FOUND", context: { fromObjectId: ["2"] } },
+        ],
+      },
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.errors).toEqual([
+      "HubSpot could not read the associations of contacts with deals completely",
+    ]);
+    const paths = listing.items.map((item) => item.path);
+    expect(paths.some((file) => file.startsWith("associations/contacts-deals/from-"))).toBe(false);
+    expect(listing.keep!("associations/contacts-deals/from-1.ndjson")).toBe(true);
+  });
+
+  it("fails a pair when a record HubSpot is asked for again with its cursor is not found", async () => {
+    const answers = [
+      {
+        status: 200,
+        body: {
+          status: "COMPLETE",
+          results: [{ from: { id: "1" }, to: [{ toObjectId: 11 }], paging: { next: { after: "1" } } }],
+        },
+      },
+      {
+        status: 207,
+        body: {
+          status: "COMPLETE",
+          results: [],
+          errors: [{ status: "error", category: "OBJECT_NOT_FOUND", context: { fromObjectId: ["1"] } }],
+        },
+      },
+    ];
+    const fetchImpl = (async () => {
+      const { status, body } = answers.shift()!;
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch;
+    const client = new HubSpotClient("pat-eu1-token", new AbortController().signal, {
+      fetchImpl,
+      baseUrl: "https://api.hubapi.test",
+      minIntervalMs: 0,
+    });
+    const used: unknown[] = [];
+    await expect(
+      client.associations("contacts", "emails", ["1"], async (found) => {
+        used.push(found);
+      }),
+    ).rejects.toThrow("HubSpot could not read the associations of contacts with emails completely");
+    expect(answers).toEqual([]);
+    expect(used).toEqual([]);
   });
 
   it("keeps an object whose batch read leaves out records without saying they were not found", async () => {
@@ -771,6 +828,38 @@ describe("the HubSpot export", () => {
       Promise.all([1, 2, 3].map((n) => client.json(`/crm/v3/pipelines/deals?n=${n}`, "read the pipelines"))),
     );
     // The first request got the 429 at 0; the two waiting for 100 and 200 wait for its end too.
+    expect(sent).toEqual([0, 2000, 2100, 2200]);
+  });
+
+  it("holds back the other requests from a 429's headers on, also while its body is slow", async () => {
+    const clock = virtualClock();
+    const sent: number[] = [];
+    const fetchImpl = (async () => {
+      sent.push(clock.now());
+      if (sent.length > 1) return new Response(JSON.stringify({ results: [] }));
+      // The body comes 500 ms after the headers.
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          await clock.delay(500);
+          controller.enqueue(
+            new TextEncoder().encode(JSON.stringify({ policyName: "TEN_SECONDLY_ROLLING" })),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 429, headers: { "retry-after": "2" } });
+    }) as typeof fetch;
+    const client = new HubSpotClient("pat-eu1-token", new AbortController().signal, {
+      fetchImpl,
+      baseUrl: "https://api.hubapi.test",
+      minIntervalMs: 100,
+      now: clock.now,
+      delay: clock.delay,
+    });
+    await clock.run(
+      Promise.all([1, 2, 3].map((n) => client.json(`/crm/v3/pipelines/deals?n=${n}`, "read the pipelines"))),
+    );
+    // Not at 100 and 200, while the 429's body was still coming.
     expect(sent).toEqual([0, 2000, 2100, 2200]);
   });
 
