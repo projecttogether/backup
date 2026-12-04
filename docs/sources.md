@@ -424,7 +424,8 @@ earlier snapshots keep them.
 Not in the backup: comments, page history, and anything the integration is
 not connected to. Blocks Notion's API cannot read show up as `unsupported`.
 Relations, people and mentions, which Notion's answer for a page cuts off
-at 25 per property, are read in full.
+at 25 per property, are read in full; so are the rollups of a page whose
+relations it cut off.
 
 ## How large sources fit
 

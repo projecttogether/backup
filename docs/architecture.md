@@ -270,8 +270,8 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   parent holds that edit time, the page is listed from the version alone,
   without a request; a file whose download failed is listed again, and its
   children are asked for again. A changed page is read while listing
-  (`GET /v1/pages`, properties Notion cut off at 25 values in full, its
-  blocks recursively) into a spool beside the copy, which `fetch` moves
+  (`GET /v1/pages`, properties Notion cut off at 25 values in full, the
+  rollups over them to their final result, its blocks recursively) into a spool beside the copy, which `fetch` moves
   into the copy and `close` removes; an edit time less than three minutes
   old (Notion rounds them to the minute) is marked, so the next run reads
   the page again. A data source's version is the hash of its content
@@ -279,7 +279,8 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   again for a fresh address, and downloads it without the token and
   without a trace span. Pages of the parent that nothing else lists are
   asked for by ID (404: gone). A page that cannot be read completely, or a
-  data source whose rows cannot all be listed, keeps its folder.
+  data source whose rows cannot all be listed, keeps its folder (also its
+  columns).
 
 ## The target
 

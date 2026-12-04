@@ -140,6 +140,8 @@ function fakeNotion() {
     databases: {} as Record<string, string[]>,
     /** Every value of a page's property, by "<page id>/<property id>", as property items. */
     properties: {} as Record<string, NotionObject[]>,
+    /** A rollup's final result, by "<page id>/<property id>": earlier pages of its values say "incomplete". */
+    rollups: {} as Record<string, { type: string; function: string; [key: string]: unknown }>,
     /** Lists that go wrong, by "METHOD /path": more without a cursor, or the same cursor again. */
     brokenLists: {} as Record<string, "no cursor" | "same cursor">,
     /** Pages, blocks and data sources Notion answers 404 for. */
@@ -227,10 +229,19 @@ function fakeNotion() {
     let match = /^\/v1\/pages\/([^/]+)\/properties\/([^/]+)$/.exec(url.pathname);
     if (match) {
       const values = state.properties[`${match[1]}/${match[2]}`];
+      const rollup = state.rollups[`${match[1]}/${match[2]}`];
+      const last = Number(url.searchParams.get("start_cursor") ?? 0) + 2 >= (values?.length ?? 0);
       return values
         ? listOf(key, values, url.searchParams.get("start_cursor"), {
             type: "property_item",
-            property_item: { id: match[2], next_url: null },
+            property_item: {
+              id: match[2],
+              next_url: null,
+              ...(rollup && {
+                type: "rollup",
+                rollup: last ? rollup : { type: "incomplete", incomplete: {}, function: rollup.function },
+              }),
+            },
           })
         : notFound();
     }
@@ -613,9 +624,27 @@ describe("the Notion source", () => {
       `data-sources/${D}: Notion does not share this with the integration`,
       `data-sources/${INLINE_SOURCE}: Notion lists at most 10,000 of its rows`,
     ]);
+    // The rows are listed; the columns stay as the last snapshot holds them.
     expect(second.keep!(`data-sources/${D}/data-source.json`)).toBe(true);
-    expect(pathsOf(second)).toEqual(pathsOf(first));
+    expect(second.keep!(`data-sources/${INLINE_SOURCE}/data-source.json`)).toBe(true);
+    expect(pathsOf(second)).toEqual(pathsOf(first).filter((file) => !file.startsWith("data-sources/")));
     expect(fake.calls).toContain(`GET /v1/pages/${ROW}`);
+  });
+
+  it("keeps the last columns of a data source whose query fails, also when they changed", async () => {
+    const fake = fakeNotion();
+    const file = `data-sources/${D}/data-source.json`;
+    const first = await outlineOf(fake).outline.list(new Map());
+    fake.state.dataSources[D]!.properties!.Due = { id: "due", type: "date", date: {} };
+    fake.state.missing.add(D);
+    const second = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(second.errors).toEqual([`data-sources/${D}: Notion does not share this with the integration`]);
+    expect(pathsOf(second)).not.toContain(file);
+    expect(second.keep!(file)).toBe(true);
+
+    fake.state.missing.delete(D);
+    const third = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(itemOf(third, file).version).not.toBe(itemOf(first, file).version);
   });
 
   it("reads relations, people and mentions that Notion cuts off at 25 in full", async () => {
@@ -657,6 +686,62 @@ describe("the Notion source", () => {
     expect(properties!.Notes).toEqual({ id: "nt", type: "rich_text", rich_text: mentions });
     expect(fake.calls).toContain(`GET /v1/pages/${A}/properties/r%3Ae?page_size=100&start_cursor=2`);
     expect(fake.calls.some((call) => call.includes("/properties/few"))).toBe(false);
+  });
+
+  it("reads the rollups of a page whose relations Notion cut off to their final result", async () => {
+    const fake = fakeNotion();
+    const related = Array.from({ length: 30 }, (_, index) => ({
+      object: "property_item",
+      id: "rel",
+      type: "relation",
+      relation: { id: `30000000-0000-4000-8000-${String(index).padStart(12, "0")}` },
+    }));
+    const names = ["Plan", "Write", "Review"].map((text) => ({
+      object: "property_item",
+      id: "nam",
+      type: "title",
+      title: { plain_text: text },
+    }));
+    // GET /v1/pages computes the rollups from the first 25 references only.
+    Object.assign(fake.state.pages[A]!.properties!, {
+      Count: { id: "cnt", type: "rollup", rollup: { type: "number", number: 25, function: "count" } },
+      Names: { id: "nam", type: "rollup", rollup: { type: "array", array: [], function: "show_original" } },
+    });
+    fake.state.properties[`${A}/cnt`] = related;
+    fake.state.rollups[`${A}/cnt`] = { type: "number", number: 30, function: "count" };
+    fake.state.properties[`${A}/nam`] = names;
+    fake.state.rollups[`${A}/nam`] = { type: "array", array: [], function: "show_original" };
+    // Without a relation cut off, the rollups are taken as they are.
+    await outlineOf(fake).outline.list(new Map());
+    expect(fake.calls.some((call) => call.includes("/properties/"))).toBe(false);
+
+    fake.state.pages[A]!.properties!.Related = {
+      id: "rel",
+      type: "relation",
+      relation: related.slice(0, 25).map((item) => item.relation),
+      has_more: true,
+    };
+    fake.state.properties[`${A}/rel`] = related;
+    const listing = await outlineOf(fake).outline.list(new Map());
+    expect(listing.errors).toEqual([]);
+    const { properties } = (contentOf(listing, `pages/${A}/page.json`) as { page: NotionObject }).page;
+    expect(properties!.Count).toEqual({
+      id: "cnt",
+      type: "rollup",
+      rollup: { type: "number", number: 30, function: "count" },
+    });
+    expect(properties!.Names).toEqual({
+      id: "nam",
+      type: "rollup",
+      rollup: { type: "array", array: names, function: "show_original" },
+    });
+    expect(fake.calls).toContain(`GET /v1/pages/${A}/properties/cnt?page_size=100&start_cursor=28`);
+
+    // A rollup that cannot be read: the page is unreadable and keeps its folder.
+    delete fake.state.properties[`${A}/cnt`];
+    const failed = await outlineOf(fake).outline.list(new Map());
+    expect(failed.errors).toEqual([`pages/${A}: Notion does not share this with the integration`]);
+    expect(failed.keep!(`pages/${A}/page.json`)).toBe(true);
   });
 
   it("asks again for a child page whose first reading failed while its parent stays unchanged", async () => {

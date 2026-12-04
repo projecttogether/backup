@@ -231,23 +231,30 @@ export class NotionClient {
     return { results, complete };
   }
 
-  /** Every value of a page's relation, people, title or text property (each value a property item). */
-  async propertyItems(pageId: string, propertyId: string): Promise<NotionObject[]> {
+  /**
+   * Every value of a page's relation, people, title, text or rollup property
+   * (each value a property item), and the property's `property_item` of the
+   * last page (a rollup's final result).
+   */
+  async propertyItems(pageId: string, propertyId: string): Promise<{ items: NotionObject[]; last: unknown }> {
     // Notion sends property IDs URL-encoded; they go into the path as they are.
     const property = /^[\w%.~-]+$/.test(propertyId) ? propertyId : encodeURIComponent(propertyId);
     const items: NotionObject[] = [];
+    let last: unknown = null;
     await readList(
-      (cursor) => {
+      async (cursor) => {
         const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
         if (cursor) query.set("start_cursor", cursor);
-        return this.request<ListPage>(
+        const answer = await this.request<ListPage & { property_item?: unknown }>(
           "GET",
           `/v1/pages/${encodeURIComponent(pageId)}/properties/${property}?${query}`,
         );
+        last = answer.property_item ?? null;
+        return answer;
       },
       (page) => items.push(...page),
     );
-    return items;
+    return { items, last };
   }
 
   block(id: string) {
@@ -349,13 +356,46 @@ function isCutOff(property: unknown): boolean {
   return false;
 }
 
+/**
+ * Whether GET /v1/pages may have computed the rollup from only some of its
+ * references: the page's relations were cut off, or it lists 25 values or more.
+ */
+function isRollupCutOff(property: unknown, relationsCutOff: boolean): boolean {
+  const { type, rollup } = (property ?? {}) as { type?: unknown; rollup?: { array?: unknown } };
+  if (type !== "rollup") return false;
+  return relationsCutOff || (Array.isArray(rollup?.array) && rollup.array.length >= PAGE_VALUES);
+}
+
+/** A rollup's final result from the property endpoint: its calculation, with every value of a list. */
+function rollupResult(last: unknown, items: NotionObject[]): unknown {
+  const rollup = (last as { rollup?: unknown } | null)?.rollup as { type?: unknown } | null | undefined;
+  if (
+    !rollup ||
+    typeof rollup !== "object" ||
+    typeof rollup.type !== "string" ||
+    rollup.type === "incomplete"
+  ) {
+    throw new IncompleteError("Notion did not finish a rollup's calculation");
+  }
+  return rollup.type === "array" ? { ...rollup, array: items } : rollup;
+}
+
 /** Reads the properties GET /v1/pages may have cut off in full, into the page. */
 async function completeProperties(client: NotionClient, page: NotionObject) {
-  for (const [name, property] of Object.entries(page.properties ?? {})) {
-    if (!isCutOff(property)) continue;
+  const properties = Object.entries(page.properties ?? {});
+  const relationsCutOff = properties.some(
+    ([, property]) => (property as { type?: unknown } | null)?.type === "relation" && isCutOff(property),
+  );
+  for (const [name, property] of properties) {
+    const rollup = isRollupCutOff(property, relationsCutOff);
+    if (!rollup && !isCutOff(property)) continue;
     const value = property as Record<string, unknown> & { type: string };
     const id = typeof value.id === "string" && value.id ? value.id : name;
-    const items = await client.propertyItems(page.id, id);
+    const { items, last } = await client.propertyItems(page.id, id);
+    if (rollup) {
+      value.rollup = rollupResult(last, items);
+      continue;
+    }
     value[value.type] = items.map((item) => item[value.type]);
     if ("has_more" in value) value.has_more = false;
   }
@@ -802,14 +842,6 @@ export function notionOutline(
         }
         index.set(id, indexEntry(dataSource));
         databases += 1;
-        const content = Buffer.from(JSON.stringify(dataSource, null, 2));
-        items.push({
-          path: `data-sources/${id}/data-source.json`,
-          version: contentVersion(dataSource),
-          size: content.length,
-          modTime: timeOf(dataSource.last_edited_time),
-          content,
-        });
         const rows = await client.query(id);
         for (const row of rows.results) {
           if (typeof row?.id !== "string" || isGone(row)) continue;
@@ -818,6 +850,15 @@ export function notionOutline(
         }
         // Rows of the last snapshot past the limit are asked for by ID; new ones are missed.
         if (!rows.complete) throw new IncompleteError("Notion lists at most 10,000 of its rows");
+        // The columns only with all the rows: otherwise the last snapshot's stay (`keep`).
+        const content = Buffer.from(JSON.stringify(dataSource, null, 2));
+        items.push({
+          path: `data-sources/${id}/data-source.json`,
+          version: contentVersion(dataSource),
+          size: content.length,
+          modTime: timeOf(dataSource.last_edited_time),
+          content,
+        });
       };
 
       // Search does not list every page: data sources' rows and pages' children are listed too.
