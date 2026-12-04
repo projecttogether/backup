@@ -425,7 +425,10 @@ Not in the backup: comments, page history, and anything the integration is
 not connected to. Blocks Notion's API cannot read show up as `unsupported`.
 Relations, people and mentions, which Notion's answer for a page cuts off
 at 25 per property, are read in full; so are the rollups of a page whose
-relations it cut off.
+relations it cut off. Notion cannot compute the rollups "Show unique
+values", "Count unique values" and "Median" that way: they keep the value
+of Notion's answer for the page, which counts at most 25 related pages. The
+relation itself is saved in full.
 
 ## How large sources fit
 
