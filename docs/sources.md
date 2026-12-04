@@ -345,13 +345,21 @@ in the next snapshot; earlier snapshots keep it.
    per line) and the JSON key.
 4. **Test** signs in as each user and counts their messages.
 
-A mailbox that cannot be listed (for example of a user who was deleted or
-has no Gmail) is named in the run's log, and the run ends with a warning;
-the snapshot keeps that mailbox as it was. When Google refuses the service
-account (no delegation, a missing scope, a deleted key), the run fails and
-saves nothing. Messages that cannot be downloaded are listed in the run's
-log, and the run ends with a warning. Gmail limits how fast each user's
-mail can be read: a first backup of large mailboxes takes hours.
+A mailbox that cannot be listed (for example of a user who was deleted,
+has no Gmail or is in another domain) is named in the run's log, and the
+run ends with a warning; the snapshot keeps that mailbox as it was. When
+Google refuses the service account for every user (no delegation, a
+missing scope, a deleted key), the run fails and saves nothing. Messages
+that cannot be downloaded are listed in the run's log, and the run ends
+with a warning.
+
+Gmail limits how fast each user's mail can be read
+([quota](https://developers.google.com/workspace/gmail/api/guides/quotas):
+6,000 units a minute per user, 60 per message downloaded). Backup
+downloads at most 90 messages a minute per mailbox, about 5,400 an hour: a
+first backup of a mailbox with 100,000 messages takes about 19 hours, and
+the mailboxes of a source mostly take their turns one after another. Later
+runs download only new messages.
 
 **Privacy:** mail is personal data, also of the people who wrote it. Tell
 the users whose mail is backed up, and choose the retention with that in

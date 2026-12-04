@@ -238,11 +238,17 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   user, `messages.list` (500 a page, without spam and trash) lists the
   messages, and `labels.list` with `messages.list` per label gives
   `labels.json` (sorted, its version is its hash). A message's ID is its
-  version (messages never change); messages are downloaded with
-  `format=raw`, 8 at a time, and saved with the time Gmail received them.
-  429, 5xx and Gmail's rate limits are retried (after `Retry-After`, if
-  given). A mailbox whose listing failed keeps its folder; a refusal of
-  the key or the delegation fails the run.
+  version (messages never change); a list page that is not complete (no
+  messages while its estimate is not 0, a message without a valid ID, a
+  bad `nextPageToken`) fails that mailbox's listing. Messages are
+  downloaded with `format=raw`, 4 at a time and at most 90 a minute per
+  user (Gmail's quota: 6,000 units a minute per user, 60 per download),
+  checked to be non-empty base64url, and saved with the time Gmail
+  received them. 5xx are retried; a rate limit (429, or 403 with a
+  rate-limit reason) makes every request of that user wait (`Retry-After`,
+  if given). A mailbox whose listing failed keeps its folder (also when
+  Google refuses the service account for that user); a refusal of the key,
+  or of every user, fails the run.
 
 ## The target
 

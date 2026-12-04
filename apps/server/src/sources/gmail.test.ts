@@ -1,11 +1,12 @@
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encryptSecret } from "../core/crypto";
 import { GMAIL_SCOPE } from "@backup/shared/api/sources";
 import { GmailClient, gmailOutline, serviceAccountAssertion, testGmail } from "./gmail";
+import { planParts, type OutlineItem } from "./outline";
 import type { ServiceAccountKey, SourceRow } from "./service";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
@@ -45,6 +46,10 @@ function fakeGmail(options: {
   refuse?: Record<string, { error: string; error_description: string }>;
   /** Messages Gmail answers with 429 once. */
   throttle?: string[];
+  /** Changes each page of a user's message lists. */
+  listPage?: Record<string, (page: Record<string, unknown>) => Record<string, unknown>>;
+  /** Gmail's answer to downloading a message, by ID, instead of the message. */
+  answers?: Record<string, unknown>;
 }) {
   const calls: string[] = [];
   const throttled = new Set<string>();
@@ -82,12 +87,13 @@ function fakeGmail(options: {
         : Object.keys(mailbox.messages);
       const start = Number(url.searchParams.get("pageToken") ?? 0);
       const page = ids.slice(start, start + 2);
-      return json({
+      const body = {
         // Gmail leaves out `messages` when there are none.
         ...(page.length > 0 ? { messages: page.map((id) => ({ id, threadId: id })) } : {}),
         ...(start + 2 < ids.length ? { nextPageToken: String(start + 2) } : {}),
         resultSizeEstimate: ids.length,
-      });
+      };
+      return json(options.listPage?.[user]?.(body) ?? body);
     }
     const message = /^\/messages\/([^/]+)$/.exec(route);
     if (message) {
@@ -97,6 +103,7 @@ function fakeGmail(options: {
         throttled.add(id);
         return json({ error: { code: 429 } }, 429, { "retry-after": "3" });
       }
+      if (options.answers?.[id] !== undefined) return json(options.answers[id]);
       const raw = mailbox.messages[id];
       if (!raw) return json({ error: { code: 404, message: "Requested entity was not found." } }, 404);
       return json({ id, raw: raw.toString("base64url"), internalDate: String(RECEIVED), sizeEstimate: 10 });
@@ -118,13 +125,53 @@ const wait = async (ms: number) => {
   waits.push(ms);
 };
 
-const outlineOf = (users: string[], fetchImpl: typeof fetch) =>
+/**
+ * Time that passes only in waits: the wait that ends first ends once the
+ * running work is idle, the clock then at its end.
+ */
+function virtualClock() {
+  let now = 0;
+  let scheduled = false;
+  const timers: { at: number; resolve: () => void }[] = [];
+  const fire = () => {
+    scheduled = false;
+    timers.sort((a, b) => a.at - b.at);
+    const timer = timers.shift();
+    if (!timer) return;
+    now = Math.max(now, timer.at);
+    timer.resolve();
+    if (timers.length > 0) schedule();
+  };
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    setImmediate(fire);
+  };
+  return {
+    now: () => now,
+    wait: (ms: number) =>
+      new Promise<void>((resolve) => {
+        waits.push(ms);
+        timers.push({ at: now + ms, resolve });
+        schedule();
+      }),
+  };
+}
+
+const outlineOf = (users: string[], fetchImpl: typeof fetch, clock?: ReturnType<typeof virtualClock>) =>
   gmailOutline(source(users), {
     signal: new AbortController().signal,
     log: async () => undefined,
     fetchImpl,
-    wait,
+    ...(clock ?? { wait }),
   });
+
+const messageItem = (user: string, id: string): OutlineItem => ({
+  path: `${user}/messages/${id}.eml`,
+  version: id,
+  size: null,
+  modTime: null,
+});
 
 const mailboxes = (): Record<string, Mailbox> => ({
   [ADA]: {
@@ -273,7 +320,7 @@ describe("Gmail", () => {
     );
   });
 
-  it("fails at once, saying what to set up, when the delegation or its scope is missing", async () => {
+  it("fails, saying what to set up, when Google refuses the service account for every user", async () => {
     const missing = {
       error: "unauthorized_client",
       error_description: "Client is unauthorized to retrieve access tokens using this method.",
@@ -288,9 +335,45 @@ describe("Gmail", () => {
     });
   });
 
+  it("fails only that mailbox when Google refuses the service account for one user", async () => {
+    // Google answers so for a user of another domain, which the delegation does not cover.
+    const refused = {
+      error: "unauthorized_client",
+      error_description: "Client is unauthorized to retrieve access tokens using this method.",
+    };
+    const fake = fakeGmail({ mailboxes: mailboxes(), refuse: { [GRACE]: refused } });
+    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+    expect(listing.errors).toEqual([
+      `${GRACE}: Google refused the service account for this user: not in the Workspace, or no delegation`,
+    ]);
+    expect(listing.items.filter((item) => item.path.startsWith(`${ADA}/`))).toHaveLength(6);
+    expect(listing.keep!(`${GRACE}/messages/m9.eml`)).toBe(true);
+  });
+
+  it("fails a mailbox's listing, never lists it short, on a page it cannot read in full", async () => {
+    const pages: ((page: Record<string, unknown>) => Record<string, unknown>)[] = [
+      // Without messages, while there are some.
+      (page) => ({ ...page, messages: undefined }),
+      // A message without an ID, or with one the copy cannot hold.
+      (page) => ({ ...page, messages: [...(page.messages as object[]), { threadId: "t9" }] }),
+      (page) => ({ ...page, messages: [...(page.messages as object[]), { id: "" }] }),
+      (page) => ({ ...page, messages: [...(page.messages as object[]), { id: "../m9" }] }),
+      // A next page that cannot be asked for.
+      (page) => ({ ...page, nextPageToken: 2 }),
+      (page) => ({ ...page, nextPageToken: "" }),
+    ];
+    for (const listPage of pages) {
+      const fake = fakeGmail({ mailboxes: mailboxes(), listPage: { [ADA]: listPage } });
+      const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+      expect(listing.errors).toEqual([`${ADA}: Gmail sent an unexpected answer to list messages`]);
+      expect(listing.items.some((item) => item.path.startsWith(`${ADA}/`))).toBe(false);
+      expect(listing.keep!(`${ADA}/messages/m1.eml`)).toBe(true);
+    }
+  });
+
   it("downloads messages as .eml files, waits when Gmail asks to, and reports messages gone", async () => {
     const fake = fakeGmail({ mailboxes: mailboxes(), throttle: ["m2"] });
-    const outline = outlineOf([ADA, GRACE], fake.fetchImpl);
+    const outline = outlineOf([ADA, GRACE], fake.fetchImpl, virtualClock());
     const listing = await outline.list();
     const wanted = listing.items.filter((item) => /m[12]\.eml$/.test(item.path));
     const gone = { path: `${ADA}/messages/m404.eml`, version: "m404", size: null, modTime: null };
@@ -305,8 +388,86 @@ describe("Gmail", () => {
     expect((await stat(path.join(root, ADA, "messages", "m1.eml"))).mtimeMs).toBe(RECEIVED);
     // Only the requested files, no temporary ones.
     expect((await readdir(path.join(root, ADA, "messages"))).sort()).toEqual(["m1.eml", "m2.eml"]);
-    expect(waits).toEqual([3000]);
+    expect(waits).toContain(3000);
     expect(fake.calls.filter((call) => call.includes("/messages/m2"))).toHaveLength(2);
+  });
+
+  it("keeps each mailbox's downloads under Gmail's quota, and all wait out a rate limit", async () => {
+    const clock = virtualClock();
+    const fake = fakeGmail({ mailboxes: mailboxes() });
+    // Gmail refuses the first download, and every download in the 3 seconds after it.
+    let limitedUntil: number | null = null;
+    const sent: { at: number; status: number }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const at = clock.now();
+      if (!String(input).includes("format=raw")) return fake.fetchImpl(input, init);
+      if (limitedUntil === null || at < limitedUntil) {
+        limitedUntil ??= at + 3000;
+        sent.push({ at, status: 429 });
+        return json({ error: { code: 429 } }, 429, { "retry-after": "3" });
+      }
+      const response = await fake.fetchImpl(input, init);
+      sent.push({ at, status: response.status });
+      return response;
+    }) as typeof fetch;
+    const ids = Object.keys(mailboxes()[ADA]!.messages);
+    const outline = outlineOf([ADA], fetchImpl, clock);
+
+    expect(
+      await outline.fetch(
+        ids.map((id) => messageItem(ADA, id)),
+        root,
+      ),
+    ).toEqual([]);
+    expect((await readdir(path.join(root, ADA, "messages"))).sort()).toEqual(ids.map((id) => `${id}.eml`));
+    // One refusal: the other downloads waited for it to pass instead of trying.
+    expect(sent.filter((request) => request.status === 429)).toEqual([{ at: 0, status: 429 }]);
+    expect(sent.filter((request) => request.status === 200).every((request) => request.at >= 3000)).toBe(
+      true,
+    );
+    // Gmail's quota: 6,000 units a minute per user, 60 per download: one each 600 ms at most.
+    const times = sent.map((request) => request.at).sort((a, b) => a - b);
+    for (const [index, at] of times.entries())
+      if (index > 0) expect(at - times[index - 1]!).toBeGreaterThanOrEqual(600);
+  });
+
+  it("saves nothing of a download that is not a whole message in base64url", async () => {
+    const answers = {
+      m1: { id: "m1", raw: "" },
+      // base64 with + and /, and text: Buffer.from would decode what it can.
+      m2: { id: "m2", raw: "U3ViamVjdD8+Pz8/" },
+      m3: { id: "m3", raw: "not a message!" },
+      // One character holds no byte.
+      m4: { id: "m4", raw: "A" },
+      m5: { id: "m5" },
+    };
+    const fake = fakeGmail({ mailboxes: mailboxes(), answers });
+    const failures = await outlineOf([ADA], fake.fetchImpl).fetch(
+      Object.keys(answers).map((id) => messageItem(ADA, id)),
+      root,
+    );
+    expect(failures.sort((a, b) => String(a.path).localeCompare(String(b.path)))).toEqual(
+      Object.keys(answers).map((id) => ({
+        path: `${ADA}/messages/${id}.eml`,
+        message: "Gmail sent an unexpected answer",
+      })),
+    );
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("names no address in what it throws: a file it cannot save fails that message", async () => {
+    // The mailbox's folder cannot be made: a file has its name.
+    await writeFile(path.join(root, ADA), "");
+    const fake = fakeGmail({ mailboxes: mailboxes() });
+    expect(await outlineOf([ADA], fake.fetchImpl).fetch([messageItem(ADA, "m1")], root)).toEqual([
+      { path: `${ADA}/messages/m1.eml`, message: "the message could not be saved" },
+    ]);
+  });
+
+  it("plans parts with room for large messages: 1 MB each while their size is unknown", () => {
+    const outline = outlineOf([ADA], fakeGmail({ mailboxes: mailboxes() }).fetchImpl);
+    const items = Array.from({ length: 2500 }, (_, index) => messageItem(ADA, `m${index}`));
+    expect(planParts(items, 1e9, outline.unknownSize).map((part) => part.length)).toEqual([1000, 1000, 500]);
   });
 
   it("tests every mailbox and counts their messages", async () => {
