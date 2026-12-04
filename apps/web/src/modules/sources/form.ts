@@ -46,7 +46,8 @@ export type SourceFormValues = {
   secretAccessKey: SecretValue;
 };
 
-export const RETENTION_KEYS = ["daily", "weekly", "monthly", "yearly"] as const;
+/** The retention fields, in the form's order. */
+export const RETENTION_KEYS = ["last", "hourly", "daily", "weekly", "monthly", "yearly"] as const;
 export const DEFAULT_PERSONIO_URL = "https://api.personio.de";
 
 let folderKey = 0;
@@ -57,6 +58,8 @@ export function folderRow(id = "", label = ""): FolderRow {
 
 function retentionStrings(retention: Retention): Record<keyof Retention, string> {
   return {
+    last: String(retention.last),
+    hourly: String(retention.hourly),
     daily: String(retention.daily),
     weekly: String(retention.weekly),
     monthly: String(retention.monthly),
@@ -124,6 +127,8 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
     enabled: values.enabled,
     schedule: scheduleOf(values),
     retention: {
+      last: count(values.retention.last),
+      hourly: count(values.retention.hourly),
       daily: count(values.retention.daily),
       weekly: count(values.retention.weekly),
       monthly: count(values.retention.monthly),

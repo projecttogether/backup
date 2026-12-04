@@ -54,9 +54,18 @@ export const messages = defineMessages({
     timezoneUnknown: "Times are in the server's time zone.",
     retention: "Retention",
     retentionHint:
-      "Keeps the newest snapshot of each of the last N days, weeks, months and years. The newest snapshot is always kept; the daily upkeep removes the others.",
+      "Keeps the last N snapshots and the newest snapshot of each of the last N hours, days, weeks, months and years. The newest snapshot is always kept; the daily upkeep removes the others.",
     retentionSummary: "With these numbers: the newest snapshot of each of the last {list}.",
+    retentionSummaryLast: "With these numbers: the last {count} snapshots.",
+    retentionSummaryLast_one: "With these numbers: the newest snapshot.",
+    retentionSummaryLastAnd:
+      "With these numbers: the last {count} snapshots and the newest snapshot of each of the last {list}.",
+    retentionSummaryLastAnd_one: "With these numbers: the newest snapshot of each of the last {list}.",
     retentionNone: "These numbers keep no snapshot.",
+    retentionHourly:
+      "Backups run every few hours, but with these numbers the upkeep can remove snapshots taken on the same day. Set Snapshots or Hours to keep more.",
+    keepLast: "Snapshots",
+    keepHourly: "Hours",
     keepDaily: "Days",
     keepWeekly: "Weeks",
     keepMonthly: "Months",

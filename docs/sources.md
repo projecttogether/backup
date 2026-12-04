@@ -3,9 +3,11 @@
 What Backup backs up, and how to connect it. Add a source under
 **Sources → Add source**. Each source has its own schedule (every few
 hours, daily or weekly, in the server's time zone `TZ`) and its own
-retention (the newest snapshot of each of the last N days, weeks, months and
-years; the newest snapshot always stays). **Test** checks the connection,
-**Back up now** starts a backup at once. On the server, `cli settings` adds
+retention: the last N snapshots, and the newest snapshot of each of the last
+N hours, days, weeks, months and years; the newest snapshot always stays.
+For a source backed up every few hours, the upkeep can remove snapshots
+taken on the same day; set Snapshots or Hours to keep more.
+**Test** checks the connection, **Back up now** starts a backup at once. On the server, `cli settings` adds
 and changes sources without a browser ([below](#from-the-command-line)).
 
 ## Apps (backup agent)
@@ -184,6 +186,8 @@ a `name`, a `schedule` and a `retention`:
   `{"type": "hourly", "every": 6, "minute": 0}` (every 1, 2, 3, 4, 6, 8 or
   12 hours). Server time, `TZ`.
 - `retention`: `{"daily": 14, "weekly": 8, "monthly": 12, "yearly": 0}`.
+  `"last": 5` also keeps the last 5 snapshots, `"hourly": 24` the newest of
+  each of the last 24 hours; both are 0 when left out.
 - `"enabled": false` pauses the source.
 
 An **app**. stdout holds only `BACKUP_URL` and `BACKUP_TOKEN` for the

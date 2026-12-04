@@ -1,9 +1,11 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
 import { getDb } from "../db/client";
+import { sources } from "../db/schema";
 import { backupDirectory, listSnapshots, sourceTag } from "../restic/restic";
 import { openRepository } from "../target/target";
 import { forgetDeletedSources } from "../worker/maintenance";
@@ -21,6 +23,44 @@ const KEY = JSON.stringify({
 
 describe("sources", () => {
   beforeEach(resetDatabase);
+
+  it("keeps a custom retention and reads one saved before the last and hourly counts as 0", async () => {
+    const admin = await createUser();
+    const retention = { last: 5, hourly: 24, daily: 7, weekly: 0, monthly: 0, yearly: 0 };
+    const created = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: { kind: "app", name: "Tickets", schedule: { type: "hourly", every: 1, minute: 0 }, retention },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.source.retention).toEqual(retention);
+    const id = created.body.source.id as string;
+
+    // A body without them (an earlier command line script) keeps 0 of each.
+    const earlierBody = { daily: 14, weekly: 8, monthly: 12, yearly: 0 };
+    const changed = await request("PUT", `/api/v1/sources/${id}`, {
+      userId: admin.id,
+      body: { kind: "app", name: "Tickets", schedule, retention: earlierBody },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.body.retention).toEqual(DEFAULT_RETENTION);
+
+    // A row the previous version saved has neither.
+    await getDb().update(sources).set({ retention: earlierBody }).where(eq(sources.id, id));
+    const read = await request("GET", `/api/v1/sources/${id}`, { userId: admin.id });
+    expect(read.body.retention).toEqual(DEFAULT_RETENTION);
+
+    const nothing = await request("PUT", `/api/v1/sources/${id}`, {
+      userId: admin.id,
+      body: {
+        kind: "app",
+        name: "Tickets",
+        schedule,
+        retention: { last: 0, hourly: 0, daily: 0, weekly: 0, monthly: 0, yearly: 0 },
+      },
+    });
+    expect(nothing.status).toBe(422);
+    expect(nothing.body.error.fields).toHaveProperty(["retention.daily"]);
+  });
 
   it("checks each kind's settings and never answers with secrets", async () => {
     const admin = await createUser();

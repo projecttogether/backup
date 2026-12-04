@@ -42,7 +42,7 @@ import {
 } from "./api";
 import { sourceToInput } from "./form";
 import { messages } from "./messages";
-import { AgentTokenDialog, BackUpNowButton, envLines, useRetentionList, useScheduleText } from "./parts";
+import { AgentTokenDialog, BackUpNowButton, envLines, useRetentionText, useScheduleText } from "./parts";
 
 function TestResult({ result, onDismiss }: { result: SourceTest; onDismiss: () => void }) {
   const t = useT(messages);
@@ -156,8 +156,7 @@ function OverviewCard({ source }: { source: Source }) {
   const t = useT(messages);
   const format = useFormatter();
   const scheduleText = useScheduleText();
-  const retentionList = useRetentionList();
-  const kept = retentionList(source.retention);
+  const retentionText = useRetentionText();
   return (
     <Card>
       <CardHeader>
@@ -171,9 +170,7 @@ function OverviewCard({ source }: { source: Source }) {
             {scheduleText(source.schedule)}
             {source.enabled ? null : <span className="text-muted-foreground"> · {t("pausedToast")}</span>}
           </Detail>
-          <Detail label={t("retention")}>
-            {kept ? t("retentionSummary", { list: kept }) : t("retentionNone")}
-          </Detail>
+          <Detail label={t("retention")}>{retentionText(source.retention)}</Detail>
           <Detail label={t("nextRun")}>
             <When value={source.enabled ? source.nextRunAt : null} empty={t("notScheduled")} />
           </Detail>

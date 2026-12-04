@@ -1,4 +1,4 @@
-import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
+import { DEFAULT_RETENTION, retentionOf } from "@backup/shared/api/schedule";
 import { config } from "../config";
 import type { Db, DbOrTx } from "../db/client";
 import { sources, type runs } from "../db/schema";
@@ -91,7 +91,7 @@ export async function runMaintenance(
     try {
       await forgetByPolicy(repository, {
         tag: source.id ? sourceTag(source.id) : SELF_TAG,
-        retention: source.retention,
+        retention: retentionOf(source.retention),
         signal,
       });
     } catch (error) {

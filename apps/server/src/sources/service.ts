@@ -9,6 +9,7 @@ import type {
   SourceKind,
 } from "@backup/shared/api/sources";
 import type { RunStatus } from "@backup/shared/api/runs";
+import { retentionOf } from "@backup/shared/api/schedule";
 import { config } from "../config";
 import type { DbOrTx } from "../db/client";
 import { runs, sources } from "../db/schema";
@@ -101,7 +102,7 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
       name: row.name,
       enabled: row.enabled,
       schedule: row.schedule,
-      retention: row.retention,
+      retention: retentionOf(row.retention),
       status: sourceStatus({
         enabled: row.enabled,
         schedule: row.schedule,

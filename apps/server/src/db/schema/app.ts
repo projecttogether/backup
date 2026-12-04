@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { boolean, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
-import type { Retention, Schedule } from "@backup/shared/api/schedule";
+import type { RetentionInput, Schedule } from "@backup/shared/api/schedule";
 import type { RunStats } from "@backup/shared/api/runs";
 import { users } from "./auth";
 
@@ -31,7 +31,8 @@ export const sources = pgTable(
     name: text("name").notNull(),
     enabled: boolean("enabled").notNull().default(true),
     schedule: jsonb("schedule").$type<Schedule>().notNull(),
-    retention: jsonb("retention").$type<Retention>().notNull(),
+    /** Read with `retentionOf`: rows from before `last` and `hourly` existed lack them. */
+    retention: jsonb("retention").$type<RetentionInput>().notNull(),
     config: jsonb("config").$type<Record<string, unknown>>().notNull().default({}),
     secrets: jsonb("secrets").$type<Record<string, string>>().notNull().default({}),
     /** SHA-256 (hex) of an app source's agent token. */

@@ -67,17 +67,28 @@ export function useScheduleText() {
 
 const list = new Intl.ListFormat("en-US", { type: "conjunction" });
 
-/** "14 days, 8 weeks, and 12 months", or null when nothing is kept. */
-export function useRetentionList() {
+/**
+ * What a retention keeps, as a sentence: "With these numbers: the last 5
+ * snapshots and the newest snapshot of each of the last 24 hours, 14 days,
+ * and 8 weeks."
+ */
+export function useRetentionText() {
   const t = useT(messages);
   return (retention: Retention) => {
     const parts = [
+      retention.hourly > 0 ? t("hours", { count: retention.hourly }) : null,
       retention.daily > 0 ? t("days", { count: retention.daily }) : null,
       retention.weekly > 0 ? t("weeks", { count: retention.weekly }) : null,
       retention.monthly > 0 ? t("months", { count: retention.monthly }) : null,
       retention.yearly > 0 ? t("years", { count: retention.yearly }) : null,
     ].filter((part): part is string => part !== null);
-    return parts.length ? list.format(parts) : null;
+    const periods = parts.length ? list.format(parts) : null;
+    if (retention.last > 0) {
+      return periods
+        ? t("retentionSummaryLastAnd", { count: retention.last, list: periods })
+        : t("retentionSummaryLast", { count: retention.last });
+    }
+    return periods ? t("retentionSummary", { list: periods }) : t("retentionNone");
   };
 }
 
