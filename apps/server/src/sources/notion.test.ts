@@ -923,10 +923,11 @@ describe("the Notion source", () => {
     expect(long).toMatch(/^[\w-]+-Recording .*\.MP4$/);
     expect(long.length - IMAGE.length - 1).toBeLessThanOrEqual(100);
     expect(skipRules({ videos: true })!.file(`pages/1/files/${long}`, null)).toBe(true);
-    const types = skipRules({ fileTypes: ["tar.gz", "my_type"] })!;
+    const types = skipRules({ fileTypes: ["tar.gz", "my_type", "café"] })!;
     const skips = (name: string) => types.file(`pages/1/files/${fileName({ key: IMAGE, name })}`, null);
     expect(skips(`${"Old site ".repeat(12)}.tar.gz`)).toBe(true);
     expect(skips(`${"x".repeat(120)}.my_type`)).toBe(true);
+    expect(skips(`${"x".repeat(120)}.café`)).toBe(true);
     expect(skips(`${"a".repeat(93)}.tarball.gz`)).toBe(false);
     expect(fileName({ key: "env", name: ".env" })).toBe("env-env");
     expect(

@@ -513,8 +513,8 @@ export function fileName(file: Pick<HostedFile, "key" | "name">): string {
   const whole = cleanName(file.name).trim();
   let name = folderName(file.name) || "file";
   while (Buffer.byteLength(name) > 150) name = name.slice(0, -1);
-  // The longest ending a file type can be: up to 20 characters after the dot.
-  const ending = /(?:\.[\p{L}\p{N}_-]+)+$/u.exec(whole.slice(-21))?.[0];
+  // The longest ending a file type can be: up to 20 characters after the dot, composed as the types compare.
+  const ending = /(?:\.[\p{L}\p{N}_-]+)+$/u.exec(whole.normalize("NFC").slice(-21))?.[0];
   if (ending && name !== whole) {
     const stem = Array.from(name);
     const cut = () => `${stem.join("").trimEnd()}…${ending}`;
