@@ -54,20 +54,38 @@ export function overdueAfterMs(schedule: Schedule): number {
 }
 
 /**
- * Snapshots a source keeps (restic forget): the newest of each of the last
- * N days, weeks, months and years. The newest snapshot is always kept.
+ * Snapshots a source keeps (restic forget): the last N snapshots, and the
+ * newest of each of the last N hours, days, weeks, months and years. The
+ * newest snapshot is always kept. `last` and `hourly` came later: a body
+ * without them keeps 0.
  */
 export const retentionSchema = z
   .object({
+    last: z.number().int().min(0).max(1000).default(0),
+    hourly: z.number().int().min(0).max(8784).default(0),
     daily: z.number().int().min(0).max(366),
     weekly: z.number().int().min(0).max(520),
     monthly: z.number().int().min(0).max(240),
     yearly: z.number().int().min(0).max(100),
   })
-  .refine((value) => value.daily + value.weekly + value.monthly + value.yearly > 0, {
-    message: "Keep at least one snapshot",
-    path: ["daily"],
-  });
-export type Retention = z.infer<typeof retentionSchema>;
+  .refine(
+    (value) => value.last + value.hourly + value.daily + value.weekly + value.monthly + value.yearly > 0,
+    { message: "Keep at least one snapshot", path: ["daily"] },
+  );
+export type Retention = z.output<typeof retentionSchema>;
+/** A retention as sent or stored: `last` and `hourly` may be missing. */
+export type RetentionInput = z.input<typeof retentionSchema>;
 
-export const DEFAULT_RETENTION: Retention = { daily: 14, weekly: 8, monthly: 12, yearly: 0 };
+export const DEFAULT_RETENTION: Retention = {
+  last: 0,
+  hourly: 0,
+  daily: 14,
+  weekly: 8,
+  monthly: 12,
+  yearly: 0,
+};
+
+/** A stored retention with `last` and `hourly` filled in (0 in rows saved before they existed). */
+export function retentionOf(stored: RetentionInput): Retention {
+  return { ...stored, last: stored.last ?? 0, hourly: stored.hourly ?? 0 };
+}

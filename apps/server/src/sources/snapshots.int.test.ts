@@ -85,7 +85,7 @@ describe("a repository taken over from an earlier installation", () => {
     // Retention: one series. Keeping only the newest snapshot leaves one, not one per host.
     await forgetByPolicy(repository, {
       tag,
-      retention: { daily: 0, weekly: 0, monthly: 0, yearly: 0 },
+      retention: { last: 0, hourly: 0, daily: 0, weekly: 0, monthly: 0, yearly: 0 },
     });
     const kept = await listSnapshots(repository, tag);
     expect(kept).toHaveLength(1);

@@ -37,11 +37,24 @@ describe("source form", () => {
     await user.selectOptions(screen.getByLabelText("Every"), "6");
     await user.clear(screen.getByLabelText("At minute"));
     await user.type(screen.getByLabelText("At minute"), "15");
+    // Hourly backups: the default numbers keep one a day, so the form says how to keep more.
+    const hourlyNote =
+      "Backups run every few hours, but with these numbers the upkeep can remove snapshots taken on the same day. Set Snapshots or Hours to keep more.";
+    expect(screen.getByText(hourlyNote)).toBeVisible();
+    await user.clear(screen.getByLabelText("Hours"));
+    await user.type(screen.getByLabelText("Hours"), "24");
+    expect(screen.queryByText(hourlyNote)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "With these numbers: the newest snapshot of each of the last 24 hours, 14 days, 8 weeks, and 12 months.",
+      ),
+    ).toBeVisible();
     // Weekly asks for the day and the time.
     await user.selectOptions(screen.getByLabelText("Repeat"), "weekly");
     await user.selectOptions(screen.getByLabelText("Day"), "Monday");
     fireEvent.change(screen.getByLabelText("Time"), { target: { value: "03:30" } });
 
+    await user.clear(screen.getByLabelText("Hours"));
     expect(
       screen.getByText(
         "With these numbers: the newest snapshot of each of the last 14 days, 8 weeks, and 12 months.",
@@ -50,9 +63,11 @@ describe("source form", () => {
     await user.clear(screen.getByLabelText("Weeks"));
     await user.clear(screen.getByLabelText("Years"));
     await user.type(screen.getByLabelText("Years"), "2");
+    await user.clear(screen.getByLabelText("Snapshots"));
+    await user.type(screen.getByLabelText("Snapshots"), "5");
     expect(
       screen.getByText(
-        "With these numbers: the newest snapshot of each of the last 14 days, 12 months, and 2 years.",
+        "With these numbers: the last 5 snapshots and the newest snapshot of each of the last 14 days, 12 months, and 2 years.",
       ),
     ).toBeVisible();
 
@@ -63,7 +78,7 @@ describe("source form", () => {
       name: "Wiki",
       enabled: true,
       schedule: { type: "weekly", day: 1, time: "03:30" },
-      retention: { daily: 14, weekly: 0, monthly: 12, yearly: 2 },
+      retention: { last: 5, hourly: 0, daily: 14, weekly: 0, monthly: 12, yearly: 2 },
       config: {},
     });
 
@@ -97,6 +112,9 @@ describe("source form", () => {
     await user.clear(screen.getByLabelText("Weeks"));
     await user.clear(screen.getByLabelText("Months"));
     expect(screen.getByText("These numbers keep no snapshot.")).toBeVisible();
+    await user.type(screen.getByLabelText("Snapshots"), "1");
+    expect(screen.getByText("With these numbers: the newest snapshot.")).toBeVisible();
+    await user.clear(screen.getByLabelText("Snapshots"));
     await user.click(screen.getByRole("button", { name: "Add source" }));
     expect(await screen.findByText("Enter a name")).toBeVisible();
     expect(screen.getByLabelText("Name")).toHaveAttribute("aria-invalid", "true");

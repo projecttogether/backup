@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "../db/client";
 import { openRepository } from "../target/target";
 import { createUser, resetDatabase, setUpTarget } from "../test/helpers";
-import { listSnapshots, startStreamBackup } from "./restic";
+import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
+import { forgetByPolicy, listSnapshots, runRestic, startStreamBackup, type Repository } from "./restic";
 
 describe("a stream backup", () => {
   beforeEach(resetDatabase);
@@ -22,5 +23,48 @@ describe("a stream backup", () => {
     await complete.write(Buffer.alloc(1024, 1));
     const result = await complete.finish();
     expect(result.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+/** A snapshot of the tag taken at the given time. */
+async function snapshotAt(repository: Repository, tag: string, time: string) {
+  const result = await runRestic(repository, [
+    "backup",
+    "--tag",
+    tag,
+    "--time",
+    time,
+    "--stdin-filename",
+    "backup.tar",
+    "--stdin-from-command",
+    "--",
+    "printf",
+    time,
+  ]);
+  expect(result.code).toBe(0);
+}
+
+describe("retention", () => {
+  beforeEach(resetDatabase);
+
+  it("keeps the last N snapshots and the newest of each of the last N hours", async () => {
+    await setUpTarget(await createUser());
+    const repository = await openRepository(getDb());
+    const tag = "source:hourly";
+    // An hour apart on one day (restic reads --time in local time).
+    for (const hour of [1, 2, 3, 4, 5]) await snapshotAt(repository, tag, `2026-11-20 0${hour}:00:00`);
+    const times = async () => (await listSnapshots(repository, tag)).map((item) => item.time);
+    const newestFirst = await times();
+    expect(newestFirst).toHaveLength(5);
+    const none = { ...DEFAULT_RETENTION, daily: 0, weekly: 0, monthly: 0 };
+
+    await forgetByPolicy(repository, { tag, retention: { ...none, last: 4 } });
+    expect(await times()).toEqual(newestFirst.slice(0, 4));
+    await forgetByPolicy(repository, { tag, retention: { ...none, hourly: 3 } });
+    expect(await times()).toEqual(newestFirst.slice(0, 3));
+    // Days keep one snapshot a day. (While fewer days than kept have
+    // snapshots, restic also keeps the oldest one, so this keeps 1 day.)
+    await forgetByPolicy(repository, { tag, retention: { ...none, daily: 1 } });
+    expect(await times()).toEqual(newestFirst.slice(0, 1));
   });
 });

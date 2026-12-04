@@ -95,7 +95,7 @@ describe("source page", () => {
       name: "Team drive",
       enabled: false,
       schedule: { type: "daily", time: "02:00" },
-      retention: { daily: 14, weekly: 8, monthly: 12, yearly: 0 },
+      retention: { last: 0, hourly: 0, daily: 14, weekly: 8, monthly: 12, yearly: 0 },
       config: {
         subject: "backup@example.org",
         scope: { type: "shared_drive", driveId: "0AbCdEfGhIjKlMnOp" },

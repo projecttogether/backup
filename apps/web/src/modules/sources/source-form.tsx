@@ -39,7 +39,7 @@ import {
   type SourceFormValues,
 } from "./form";
 import { messages } from "./messages";
-import { AgentTokenDialog, useDayName, useRetentionList } from "./parts";
+import { AgentTokenDialog, useDayName, useRetentionText } from "./parts";
 
 /** The OAuth scope the service account needs (domain-wide delegation). */
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
@@ -49,6 +49,8 @@ const SHOWN =
   /^(name|enabled|schedule(\..+)?|retention(\..+)?|config\.(.+)|secrets\.(serviceAccountKey|clientSecret|secretAccessKey))$/;
 
 const RETENTION_LABELS = {
+  last: "keepLast",
+  hourly: "keepHourly",
   daily: "keepDaily",
   weekly: "keepWeekly",
   monthly: "keepMonthly",
@@ -158,11 +160,12 @@ function ScheduleCard({ values, change, errors, timezone }: Part & { timezone: s
 
 function RetentionCard({ values, change, errors }: Part) {
   const t = useT(messages);
-  const retentionList = useRetentionList();
+  const retentionText = useRetentionText();
   const counts = Object.fromEntries(
     RETENTION_KEYS.map((key) => [key, Number(values.retention[key]) || 0]),
   ) as Retention;
-  const summary = retentionList(counts);
+  // Without these, the upkeep can remove an hourly source's snapshots of the same day.
+  const dailyOnly = values.scheduleType === "hourly" && counts.last <= 1 && counts.hourly === 0;
   const error = errorAt(errors, "retention");
   return (
     <Card>
@@ -173,7 +176,7 @@ function RetentionCard({ values, change, errors }: Part) {
         <CardDescription id="retention-hint">{t("retentionHint")}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
           {RETENTION_KEYS.map((key) => (
             <Field key={key} data-invalid={errors[`retention.${key}`] ? true : undefined}>
               <FieldLabel htmlFor={`retention-${key}`}>{t(RETENTION_LABELS[key])}</FieldLabel>
@@ -190,9 +193,10 @@ function RetentionCard({ values, change, errors }: Part) {
             </Field>
           ))}
         </div>
-        <p id="retention-summary" className="text-muted-foreground text-sm" aria-live="polite">
-          {summary ? t("retentionSummary", { list: summary }) : t("retentionNone")}
-        </p>
+        <div id="retention-summary" className="text-muted-foreground grid gap-1 text-sm" aria-live="polite">
+          <p>{retentionText(counts)}</p>
+          {dailyOnly ? <p>{t("retentionHourly")}</p> : null}
+        </div>
         {error ? <FieldError>{error}</FieldError> : null}
       </CardContent>
     </Card>
