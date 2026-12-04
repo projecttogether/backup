@@ -260,18 +260,26 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   of the key, or of every user, fails the run.
 - **Notion:** `sources/notion.ts`, with `Notion-Version: 2026-12-01`, at
   most about three requests per second, retries on 429 (as `Retry-After`
-  says) and 5xx. Search lists pages and data sources. A page's version
-  (of its `page.json`) is its `last_edited_time` and the list of its files
-  with theirs (their place in Notion's storage, without the signature):
-  when the parent holds that edit time, the page is listed from the
-  version alone, without a request, and a file whose download failed is
-  listed again. A changed page is read while listing (`GET /v1/pages`, its
-  blocks recursively); an edit time less than three minutes old (Notion
-  rounds them to the minute) is marked, so the next run reads the page
-  again. `fetch` asks for each file's block or page again for a fresh
-  address, and downloads it without the token. Pages of the parent that
-  search leaves out are asked for by ID (404: gone); child pages found in
-  blocks are read too. A page that cannot be read keeps its folder.
+  says) and 5xx. Search lists pages and data sources, but not every page:
+  each data source's rows are queried, and child pages and databases are
+  found in blocks. A list that says it goes on without a new cursor fails
+  (search: the run); a query that stops at Notion's 10,000 rows is an
+  error. A page's version (of its `page.json`) is its `last_edited_time`,
+  the list of its files with theirs (their place in Notion's storage,
+  without the signature), and its child pages and databases: when the
+  parent holds that edit time, the page is listed from the version alone,
+  without a request; a file whose download failed is listed again, and its
+  children are asked for again. A changed page is read while listing
+  (`GET /v1/pages`, properties Notion cut off at 25 values in full, its
+  blocks recursively) into a spool beside the copy, which `fetch` moves
+  into the copy and `close` removes; an edit time less than three minutes
+  old (Notion rounds them to the minute) is marked, so the next run reads
+  the page again. A data source's version is the hash of its content
+  without signed addresses. `fetch` asks for each file's block or page
+  again for a fresh address, and downloads it without the token and
+  without a trace span. Pages of the parent that nothing else lists are
+  asked for by ID (404: gone). A page that cannot be read completely, or a
+  data source whose rows cannot all be listed, keeps its folder.
 
 ## The target
 

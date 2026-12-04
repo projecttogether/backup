@@ -1,13 +1,20 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { setTimeout as wait } from "node:timers/promises";
 import type { SourceTest } from "@backup/shared/api/sources";
-import { folderName, type FetchFailure, type OutlineItem, type OutlineSource } from "./outline";
+import * as Sentry from "@sentry/node";
+import {
+  folderName,
+  outlineStateDir,
+  type FetchFailure,
+  type OutlineItem,
+  type OutlineSource,
+} from "./outline";
 import { sourceSecret, type SourceRow } from "./service";
 
 /*
@@ -17,17 +24,20 @@ import { sourceSecret, type SourceRow } from "./service";
  * top-level pages of the teamspaces to back up.
  *
  * Search (POST /v1/search) lists pages and databases (data sources, in the
- * API's words). A page's last_edited_time tells whether it changed since the
- * last snapshot: only changed pages are read (the page with every property,
- * and its blocks, recursively). An unchanged page's files are listed as the
- * last snapshot holds them, without asking Notion. Files that Notion hosts
- * are downloaded when the backup asks for them, each with a fresh address
+ * API's words), but not every page: each data source's rows are queried, and
+ * child pages and databases are found in their parent's blocks. A page's
+ * last_edited_time tells whether it changed since the last snapshot: only
+ * changed pages are read (the page with every property, and its blocks,
+ * recursively), and written to a spool beside the copy until the backup asks
+ * for them. An unchanged page's files and children are listed as the last
+ * snapshot holds them, without asking Notion. Files that Notion hosts are
+ * downloaded when the backup asks for them, each with a fresh address
  * (Notion's addresses expire after an hour).
  *
  * Layout of the copy:
  *   index.json                               every page and database: title, parent, address
  *   pages/<page id>/page.json                the page and its blocks (`children` in each block)
- *   pages/<page id>/files/<block id>-<name>  the file of a file, image, video, audio or PDF block
+ *   pages/<page id>/files/<block id>-<name>  the file of a file, image, video, audio or PDF block, a callout's icon
  *   pages/<page id>/files/cover-<name>, icon-<name>, property-<hash>-<n>-<name>
  *                                            the page's cover, icon and files properties
  *   data-sources/<id>/data-source.json       a database's columns (its rows are pages)
@@ -41,8 +51,12 @@ const MIN_INTERVAL_MS = 350;
 const PAGE_SIZE = 100;
 /** Notion rounds edit times down to the minute: a page edited this recently is read again next time. */
 const SETTLE_MS = 3 * 60_000;
-/** Nested blocks deeper than this are not read (a guard against loops). */
+/** Nested blocks deeper than this make a page unreadable (a guard against loops). */
 const MAX_DEPTH = 40;
+/** Pages of one list, at most (a guard against loops). */
+const MAX_LIST_PAGES = 100_000;
+/** GET /v1/pages sends at most this many values of a relation, people, or mentions in a text. */
+const PAGE_VALUES = 25;
 /** How long a page's file addresses are used in `fetch` before the page is asked for again. */
 const PAGE_CACHE_MS = 10 * 60_000;
 const ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/;
@@ -59,6 +73,11 @@ export class NotionError extends Error {
   ) {
     super(message);
   }
+}
+
+/** A list or page Notion did not hand out completely: what needs it is unreadable this run. */
+export class IncompleteError extends Error {
+  override name = "IncompleteError";
 }
 
 /** A page, data source, block or user, as Notion sends it. */
@@ -79,6 +98,7 @@ export type NotionObject = {
 };
 
 type SearchPage = { results: NotionObject[]; next_cursor: string | null; has_more: boolean };
+type ListPage = Partial<SearchPage> & { request_status?: { type?: unknown } };
 type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
 const defaultSleep: Sleep = (ms, signal) => wait(ms, undefined, signal ? { signal } : undefined);
@@ -171,20 +191,63 @@ export class NotionClient {
   /** Every search result, page by page, each once. */
   async searchAll(): Promise<NotionObject[]> {
     const found = new Map<string, NotionObject>();
-    let cursor: string | undefined;
-    for (let page = 0; page < 100_000; page += 1) {
-      const answer = await this.search(cursor);
-      for (const result of answer.results) {
-        if (typeof result?.id === "string") found.set(result.id, result);
-      }
-      if (!answer.has_more || !answer.next_cursor) break;
-      cursor = answer.next_cursor;
-    }
+    await readList(
+      (cursor) => this.search(cursor),
+      (results) => {
+        for (const result of results) if (typeof result?.id === "string") found.set(result.id, result);
+      },
+    );
     return [...found.values()];
   }
 
   page(id: string) {
     return this.request<NotionObject>("GET", `/v1/pages/${encodeURIComponent(id)}`);
+  }
+
+  database(id: string) {
+    return this.request<NotionObject>("GET", `/v1/databases/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * A data source's rows (pages; in a wiki also data sources), with their
+   * title only. `complete` is false when Notion stopped at its limit
+   * (10,000 rows per query).
+   */
+  async query(id: string): Promise<{ results: NotionObject[]; complete: boolean }> {
+    const results: NotionObject[] = [];
+    let complete = true;
+    await readList(
+      async (cursor) => {
+        const answer = await this.request<ListPage>(
+          "POST",
+          `/v1/data_sources/${encodeURIComponent(id)}/query`,
+          { page_size: PAGE_SIZE, ...(cursor ? { start_cursor: cursor } : {}) },
+        );
+        if (answer.request_status?.type === "incomplete") complete = false;
+        return answer;
+      },
+      (page) => results.push(...page),
+    );
+    return { results, complete };
+  }
+
+  /** Every value of a page's relation, people, title or text property (each value a property item). */
+  async propertyItems(pageId: string, propertyId: string): Promise<NotionObject[]> {
+    // Notion sends property IDs URL-encoded; they go into the path as they are.
+    const property = /^[\w%.~-]+$/.test(propertyId) ? propertyId : encodeURIComponent(propertyId);
+    const items: NotionObject[] = [];
+    await readList(
+      (cursor) => {
+        const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
+        if (cursor) query.set("start_cursor", cursor);
+        return this.request<ListPage>(
+          "GET",
+          `/v1/pages/${encodeURIComponent(pageId)}/properties/${property}?${query}`,
+        );
+      },
+      (page) => items.push(...page),
+    );
+    return items;
   }
 
   block(id: string) {
@@ -202,28 +265,48 @@ export class NotionClient {
   /** A block's (or page's) children, all pages of them. */
   async children(id: string): Promise<NotionObject[]> {
     const blocks: NotionObject[] = [];
-    let cursor: string | null = null;
-    for (let page = 0; page < 100_000; page += 1) {
-      const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
-      if (cursor) query.set("start_cursor", cursor);
-      const answer = await this.request<Partial<SearchPage>>(
-        "GET",
-        `/v1/blocks/${encodeURIComponent(id)}/children?${query}`,
-      );
-      if (!Array.isArray(answer.results)) throw new NotionError("Notion sent an unexpected list of blocks");
-      blocks.push(...answer.results);
-      if (!answer.has_more || !answer.next_cursor) break;
-      cursor = answer.next_cursor;
-    }
+    await readList(
+      (cursor) => {
+        const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
+        if (cursor) query.set("start_cursor", cursor);
+        return this.request<ListPage>("GET", `/v1/blocks/${encodeURIComponent(id)}/children?${query}`);
+      },
+      (page) => blocks.push(...page),
+    );
     return blocks;
   }
+}
+
+/**
+ * Reads a list page by page, to its end. A list that says it goes on
+ * without a new cursor, or that does not end, throws: it is incomplete.
+ */
+async function readList(
+  read: (cursor: string | undefined) => Promise<ListPage>,
+  take: (results: NotionObject[]) => void,
+) {
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    const answer = await read(cursor);
+    if (!Array.isArray(answer.results)) throw new NotionError("Notion sent an unexpected list");
+    take(answer.results);
+    if (answer.has_more !== true) return;
+    const next = answer.next_cursor;
+    if (typeof next !== "string" || !next || cursors.has(next)) break;
+    cursors.add(next);
+    cursor = next;
+  }
+  throw new IncompleteError("Notion's list could not be read to its end");
 }
 
 /* ---------- Pages, blocks and files ---------- */
 
 /** A failure that ends the run: a refused token, Notion out of reach, a bug. */
 function isFatal(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted || !(error instanceof NotionError)) return true;
+  if (signal?.aborted) return true;
+  if (error instanceof IncompleteError) return false;
+  if (!(error instanceof NotionError)) return true;
   return error.status === null || error.status === 401 || error.status === 429;
 }
 
@@ -236,48 +319,54 @@ const SEPARATE = new Set(["child_page", "child_database", "unsupported"]);
 
 /**
  * The children of a block, recursively, each in `children`. Child pages and
- * databases are items of their own. Children Notion does not return are
- * marked (`children_unread`) and counted.
+ * databases are items of their own. Throws when any of them cannot be read:
+ * a page is saved completely or not at all.
  */
-async function readTree(
-  client: NotionClient,
-  id: string,
-  problems: { count: number },
-  signal: AbortSignal | undefined,
-  depth = 0,
-): Promise<NotionObject[]> {
+async function readTree(client: NotionClient, id: string, depth = 0): Promise<NotionObject[]> {
   const blocks = await client.children(id);
   for (const block of blocks) {
     if (!block.has_children || SEPARATE.has(block.type ?? "")) continue;
-    if (depth >= MAX_DEPTH) {
-      block.children_unread = true;
-      problems.count += 1;
-      continue;
-    }
-    try {
-      block.children = await readTree(client, block.id, problems, signal, depth + 1);
-    } catch (error) {
-      if (isFatal(error, signal)) throw error;
-      block.children_unread = true;
-      problems.count += 1;
-    }
+    if (depth >= MAX_DEPTH) throw new IncompleteError("its blocks are nested too deeply");
+    block.children = await readTree(client, block.id, depth + 1);
   }
   return blocks;
 }
 
-type PageRead = { page: NotionObject; blocks: NotionObject[]; unread: number };
+type PageRead = { page: NotionObject; blocks: NotionObject[] };
 
-/** A page with every property and its blocks. */
-async function readPage(
-  client: NotionClient,
-  id: string,
-  signal: AbortSignal | undefined,
-  page?: NotionObject,
-): Promise<PageRead> {
+/** Whether GET /v1/pages may have left out values of the property (it sends 25 at most). */
+function isCutOff(property: unknown): boolean {
+  const { type, has_more: hasMore } = (property ?? {}) as { type?: unknown; has_more?: unknown };
+  if (typeof type !== "string") return false;
+  const values = (property as Record<string, unknown>)[type];
+  if (!Array.isArray(values)) return false;
+  if (type === "relation") return hasMore === true || values.length >= PAGE_VALUES;
+  if (type === "people") return values.length >= PAGE_VALUES;
+  if (type === "title" || type === "rich_text") {
+    const mentions = values.filter((part) => (part as { type?: unknown } | null)?.type === "mention");
+    return mentions.length >= PAGE_VALUES;
+  }
+  return false;
+}
+
+/** Reads the properties GET /v1/pages may have cut off in full, into the page. */
+async function completeProperties(client: NotionClient, page: NotionObject) {
+  for (const [name, property] of Object.entries(page.properties ?? {})) {
+    if (!isCutOff(property)) continue;
+    const value = property as Record<string, unknown> & { type: string };
+    const id = typeof value.id === "string" && value.id ? value.id : name;
+    const items = await client.propertyItems(page.id, id);
+    value[value.type] = items.map((item) => item[value.type]);
+    if ("has_more" in value) value.has_more = false;
+  }
+}
+
+/** A page with every property (each in full) and its blocks; throws when any part cannot be read. */
+async function readPage(client: NotionClient, id: string, page?: NotionObject): Promise<PageRead> {
   const full = page ?? (await client.page(id));
-  const problems = { count: 0 };
-  const blocks = await readTree(client, id, problems, signal);
-  return { page: full, blocks, unread: problems.count };
+  await completeProperties(client, full);
+  const blocks = await readTree(client, id);
+  return { page: full, blocks };
 }
 
 const pageJson = (read: PageRead) =>
@@ -305,9 +394,15 @@ function nameFromUrl(url: string): string | null {
 const shortHash = (text: string, length = 8) =>
   createHash("sha256").update(text).digest("hex").slice(0, length);
 
-/** The file of a file, image, video, audio or PDF block, when Notion hosts it. */
+/** The file of a file, image, video, audio or PDF block, or a callout's icon, when Notion hosts it. */
 export function blockFile(block: NotionObject): HostedFile | null {
-  const value = block.type ? (block[block.type] as { name?: unknown } | undefined) : undefined;
+  const value = block.type
+    ? (block[block.type] as { name?: unknown; icon?: unknown } | undefined)
+    : undefined;
+  if (block.type === "callout") {
+    const url = hostedUrl(value?.icon);
+    return url ? { key: block.id, name: nameFromUrl(url) || "icon", url } : null;
+  }
   const url = hostedUrl(value);
   if (!url) return null;
   const name = typeof value?.name === "string" && value.name ? value.name : nameFromUrl(url);
@@ -348,11 +443,14 @@ function treeFiles(blocks: NotionObject[], into: HostedFile[] = []): HostedFile[
   return into;
 }
 
-/** Child pages of a block tree, by ID. */
-function childPages(blocks: NotionObject[], into: string[] = []): string[] {
+type Children = { pages: string[]; databases: string[] };
+
+/** Child pages and databases of a block tree, by ID: items of their own. */
+function childrenOf(blocks: NotionObject[], into: Children = { pages: [], databases: [] }): Children {
   for (const block of blocks) {
-    if (block.type === "child_page") into.push(block.id);
-    if (block.children) childPages(block.children, into);
+    if (block.type === "child_page") into.pages.push(block.id);
+    else if (block.type === "child_database") into.databases.push(block.id);
+    if (block.children) childrenOf(block.children, into);
   }
   return into;
 }
@@ -380,29 +478,47 @@ function editVersion(edited: string, now: number): string {
 }
 
 /**
- * A page's version: its edit time and its files with theirs. An unchanged
- * page lists its files from this alone; a file whose download failed is
- * listed again with its version, so that the next run downloads it.
+ * A page's version: its edit time, its files with theirs, and its child
+ * pages and databases. An unchanged page lists its files and children from
+ * this alone; a file whose download failed is listed again with its
+ * version, so that the next run downloads it, and a child is asked for
+ * again, so that one whose reading failed is read next time.
  */
-export function pageVersion(edited: string, files: [string, string][], now: number): string {
-  return JSON.stringify([editVersion(edited, now), files]);
+export function pageVersion(
+  edited: string,
+  files: [string, string][],
+  children: Children,
+  now: number,
+): string {
+  return JSON.stringify([editVersion(edited, now), files, children.pages, children.databases]);
 }
 
-function readPageVersion(version: string | undefined): { edited: string; files: [string, string][] } | null {
+const isStrings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((part) => typeof part === "string");
+
+function readPageVersion(
+  version: string | undefined,
+): { edited: string; files: [string, string][]; children: Children } | null {
   if (!version) return null;
   try {
-    const [edited, files] = JSON.parse(version) as [unknown, unknown];
-    if (typeof edited !== "string" || !Array.isArray(files)) return null;
-    if (
-      !files.every(
-        (file) => Array.isArray(file) && file.length === 2 && file.every((part) => typeof part === "string"),
-      )
-    )
+    const [edited, files, pages, databases] = JSON.parse(version) as unknown[];
+    if (typeof edited !== "string" || !Array.isArray(files) || !isStrings(pages) || !isStrings(databases)) {
       return null;
-    return { edited, files: files as [string, string][] };
+    }
+    if (!files.every((file) => isStrings(file) && file.length === 2)) return null;
+    return { edited, files: files as [string, string][], children: { pages, databases } };
   } catch {
     return null;
   }
+}
+
+/** The version of content that holds Notion-hosted files: its SHA-256, with each file's place for its signed address. */
+function contentVersion(value: unknown): string {
+  const stable = JSON.stringify(value, (_key, field: unknown) => {
+    const url = hostedUrl(field);
+    return url ? { ...(field as object), file: { url: fileVersion(url) } } : field;
+  });
+  return createHash("sha256").update(stable).digest("hex");
 }
 
 function plainText(value: unknown): string {
@@ -509,10 +625,32 @@ export async function testNotion(source: SourceRow, fetchImpl?: typeof fetch): P
   }
 }
 
+/** Where `list` writes the pages it read for `fetch`: beside the copy, never in it. */
+export const spoolDir = (sourceId: string) => path.join(outlineStateDir(sourceId), "spool");
+
+/** Moves a file of the spool into the copy; false when the spool does not hold it. */
+async function moveFromSpool(from: string, target: string): Promise<boolean> {
+  if (!(await lstat(from).catch(() => null))?.isFile()) return false;
+  await mkdir(path.dirname(target), { recursive: true });
+  try {
+    await rename(from, target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+  }
+  // The spool is on another file system: a copy under a temporary name first.
+  await writeAtomically(target, (temporary) => copyFile(from, temporary));
+  await rm(from, { force: true });
+  return true;
+}
+
+type Task = { kind: "page" | "database" | "data_source"; id: string; found: NotionObject | null };
+
 /**
- * The source for the backup: search lists pages and databases; changed pages
- * are read while listing, their files downloaded when the backup asks for
- * them. Throws when search fails or the token is refused.
+ * The source for the backup: search, the rows of each data source and the
+ * children of each page list what the integration sees; changed pages are
+ * read while listing (into the spool), their files downloaded when the
+ * backup asks for them. Throws when search fails or the token is refused.
  */
 export function notionOutline(
   source: SourceRow,
@@ -526,13 +664,14 @@ export function notionOutline(
   const { signal } = options;
   const client = clientOf(source, { signal, fetchImpl: options.fetchImpl, sleep: options.sleep });
   const fetchImpl = options.fetchImpl ?? fetch;
+  const spool = spoolDir(source.id);
 
   return {
     unknownSize: 5_000_000,
 
     async list(previous) {
-      // Before search: the time the data sources are read from.
-      const now = Date.now();
+      await rm(spool, { recursive: true, force: true });
+      await mkdir(spool, { recursive: true });
       const errors: string[] = [];
       const warnings: string[] = [];
 
@@ -546,14 +685,6 @@ export function notionOutline(
         if (dataSource) sourcesBefore.add(dataSource[1]!);
       }
 
-      const pages = new Map<string, NotionObject>();
-      const dataSources = new Map<string, NotionObject>();
-      for (const result of await client.searchAll()) {
-        if (!ID.test(result.id) || isGone(result)) continue;
-        if (result.object === "page") pages.set(result.id, result);
-        else if (result.object === "data_source") dataSources.set(result.id, result);
-      }
-
       const items: OutlineItem[] = [];
       const index = new Map<string, IndexEntry>();
       /** Folders whose state is unknown (their reading failed): they stay as they are. */
@@ -561,7 +692,7 @@ export function notionOutline(
       let listed = 0;
       let changed = 0;
       let unreadable = 0;
-      let incomplete = 0;
+      let databases = 0;
       const failed = (folder: string, error: unknown) => {
         if (isFatal(error, signal)) throw error;
         unknown.add(folder);
@@ -569,110 +700,159 @@ export function notionOutline(
         if (unreadable <= 100) errors.push(`${folder}: ${messageOf(error)}`.slice(0, 500));
       };
 
-      // Pages from search, then pages of the last snapshot that search left out (its index lags)
-      // and child pages it does not know yet: those are asked for by ID.
-      const queue: { id: string; found: NotionObject | null }[] = [...pages.values()].map((page) => ({
-        id: page.id,
-        found: page,
-      }));
-      const queued = new Set(pages.keys());
-      const enqueue = (id: string) => {
-        if (queued.has(id) || !ID.test(id)) return;
-        queued.add(id);
-        queue.push({ id, found: null });
+      // What to list, each once: a page or data source with what search or a query sent (null:
+      // asked for by ID), a database to find its data sources.
+      const tasks: Task[] = [];
+      const queued = new Set<string>();
+      const enqueue = (kind: Task["kind"], id: string, found: NotionObject | null = null) => {
+        if (queued.has(`${kind}:${id}`) || !ID.test(id)) return;
+        queued.add(`${kind}:${id}`);
+        tasks.push({ kind, id, found });
       };
-      for (const id of before.keys()) enqueue(id);
 
-      for (let next = 0; next < queue.length; next += 1) {
-        signal.throwIfAborted();
-        const { id, found } = queue[next]!;
+      const listPage = async (id: string, found: NotionObject | null) => {
         const folder = `pages/${id}`;
-        try {
-          let page = found;
-          if (!page) {
-            try {
-              page = await client.page(id);
-            } catch (error) {
-              // Deleted, or no longer shared with the integration: it leaves the copy.
-              if (error instanceof NotionError && error.status === 404) continue;
-              throw error;
-            }
-            if (isGone(page)) continue;
+        let page = found;
+        if (!page) {
+          try {
+            page = await client.page(id);
+          } catch (error) {
+            // Deleted, or no longer shared with the integration: it leaves the copy.
+            if (error instanceof NotionError && error.status === 404) return;
+            throw error;
           }
-          index.set(id, indexEntry(page));
-          listed += 1;
-          const edited = page.last_edited_time ?? "";
-          const last = readPageVersion(before.get(id));
-          if (last && edited && last.edited === edited) {
-            // Unchanged: its files as the last snapshot lists them, without asking Notion.
-            items.push({
-              path: `${folder}/page.json`,
-              version: before.get(id)!,
-              size: null,
-              modTime: timeOf(edited),
-            });
-            for (const [name, version] of last.files) {
-              items.push({ path: `${folder}/files/${name}`, version, size: null, modTime: null });
-            }
-            continue;
-          }
-          // The time it is read from: an edit after it within the same minute keeps the edit time.
-          const reading = Date.now();
-          const read = await readPage(client, id, signal, found ? undefined : page);
-          changed += 1;
-          if (read.unread > 0) {
-            incomplete += 1;
-            errors.push(`${folder}: some blocks could not be read`);
-          }
-          for (const child of childPages(read.blocks)) enqueue(child);
-          const files = new Map<string, string>();
-          for (const file of [...pageFiles(read.page), ...treeFiles(read.blocks)]) {
-            files.set(fileName(file), fileVersion(file.url));
-          }
-          const content = pageJson(read);
-          const fileList = [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          if (isGone(page)) return;
+        }
+        index.set(id, indexEntry(page));
+        listed += 1;
+        const edited = page.last_edited_time ?? "";
+        const last = readPageVersion(before.get(id));
+        if (last && edited && last.edited === edited) {
+          // Unchanged: its files and children as the last snapshot lists them, without asking Notion.
           items.push({
             path: `${folder}/page.json`,
-            version: pageVersion(read.page.last_edited_time ?? edited, fileList, reading),
-            size: content.length,
-            modTime: timeOf(read.page.last_edited_time ?? edited),
-            content,
+            version: before.get(id)!,
+            size: null,
+            modTime: timeOf(edited),
           });
-          for (const [name, version] of fileList) {
+          for (const [name, version] of last.files) {
             items.push({ path: `${folder}/files/${name}`, version, size: null, modTime: null });
           }
-        } catch (error) {
-          failed(folder, error);
+          for (const child of last.children.pages) enqueue("page", child);
+          for (const child of last.children.databases) enqueue("database", child);
+          return;
         }
-      }
+        // The time it is read from: an edit after it within the same minute keeps the edit time.
+        const reading = Date.now();
+        const read = await readPage(client, id, found ? undefined : page);
+        changed += 1;
+        const children = childrenOf(read.blocks);
+        for (const child of children.pages) enqueue("page", child);
+        for (const child of children.databases) enqueue("database", child);
+        const files = new Map<string, string>();
+        for (const file of [...pageFiles(read.page), ...treeFiles(read.blocks)]) {
+          files.set(fileName(file), fileVersion(file.url));
+        }
+        const fileList = [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        // Into the spool, not memory: `fetch` moves it into the copy.
+        const content = pageJson(read);
+        const spooled = path.join(spool, folder, "page.json");
+        await mkdir(path.dirname(spooled), { recursive: true });
+        await writeFile(spooled, content);
+        items.push({
+          path: `${folder}/page.json`,
+          version: pageVersion(read.page.last_edited_time ?? edited, fileList, children, reading),
+          size: content.length,
+          modTime: timeOf(read.page.last_edited_time ?? edited),
+        });
+        for (const [name, version] of fileList) {
+          items.push({ path: `${folder}/files/${name}`, version, size: null, modTime: null });
+        }
+      };
 
-      // Databases: their columns, as search sends them; their rows are pages.
-      for (const id of sourcesBefore) {
-        if (dataSources.has(id) || !ID.test(id)) continue;
-        signal.throwIfAborted();
+      /** A database (a child_database block): its data sources. */
+      const listDatabase = async (id: string) => {
+        let database: NotionObject;
         try {
-          const dataSource = await client.dataSource(id);
-          if (!isGone(dataSource)) dataSources.set(id, dataSource);
+          database = await client.database(id);
         } catch (error) {
-          if (error instanceof NotionError && error.status === 404) continue;
-          failed(`data-sources/${id}`, error);
+          if (error instanceof NotionError && error.status === 404) return;
+          throw error;
         }
-      }
-      for (const [id, dataSource] of dataSources) {
+        if (isGone(database)) return;
+        if (!Array.isArray(database.data_sources))
+          throw new NotionError("Notion sent an unexpected database");
+        for (const dataSource of database.data_sources as unknown[]) {
+          const dataSourceId = (dataSource as { id?: unknown } | null)?.id;
+          if (typeof dataSourceId === "string") enqueue("data_source", dataSourceId);
+        }
+      };
+
+      /** A data source: its columns, and its rows (pages) from a query. */
+      const listDataSource = async (id: string, found: NotionObject | null) => {
+        let dataSource = found;
+        if (!dataSource) {
+          try {
+            dataSource = await client.dataSource(id);
+          } catch (error) {
+            if (error instanceof NotionError && error.status === 404) return;
+            throw error;
+          }
+          if (isGone(dataSource)) return;
+        }
         index.set(id, indexEntry(dataSource));
+        databases += 1;
         const content = Buffer.from(JSON.stringify(dataSource, null, 2));
         items.push({
           path: `data-sources/${id}/data-source.json`,
-          version: editVersion(dataSource.last_edited_time ?? "", now),
+          version: contentVersion(dataSource),
           size: content.length,
           modTime: timeOf(dataSource.last_edited_time),
           content,
         });
+        const rows = await client.query(id);
+        for (const row of rows.results) {
+          if (typeof row?.id !== "string" || isGone(row)) continue;
+          if (row.object === "page") enqueue("page", row.id, row);
+          else if (row.object === "data_source") enqueue("data_source", row.id);
+        }
+        // Rows of the last snapshot past the limit are asked for by ID; new ones are missed.
+        if (!rows.complete) throw new IncompleteError("Notion lists at most 10,000 of its rows");
+      };
+
+      // Search does not list every page: data sources' rows and pages' children are listed too.
+      for (const result of await client.searchAll()) {
+        if (typeof result.id !== "string" || isGone(result)) continue;
+        if (result.object === "page") enqueue("page", result.id, result);
+        else if (result.object === "data_source") enqueue("data_source", result.id, result);
+        else if (result.object === "database") enqueue("database", result.id);
+      }
+      for (const id of sourcesBefore) enqueue("data_source", id);
+      let leftovers = false;
+      for (let next = 0; ; next += 1) {
+        if (next === tasks.length && !leftovers) {
+          // Pages of the last snapshot that nothing listed (search lags, a query failed): asked for by ID.
+          leftovers = true;
+          for (const id of before.keys()) enqueue("page", id);
+        }
+        if (next === tasks.length) break;
+        signal.throwIfAborted();
+        const { kind, id, found } = tasks[next]!;
+        try {
+          if (kind === "page") await listPage(id, found);
+          else if (kind === "database") await listDatabase(id);
+          else await listDataSource(id, found);
+        } catch (error) {
+          failed(
+            `${kind === "page" ? "pages" : kind === "database" ? "databases" : "data-sources"}/${id}`,
+            error,
+          );
+        }
       }
       items.push(indexFile(index));
 
       await options.log(
-        `${listed} pages (${changed} changed, ${unreadable} unreadable), ${dataSources.size} databases`,
+        `${listed} pages (${changed} changed, ${unreadable} unreadable), ${databases} databases`,
       );
       if (index.size === 0) {
         warnings.push("Notion shares no pages with the integration: connect it to the pages to back up");
@@ -682,7 +862,6 @@ export function notionOutline(
           `${unreadable} page(s) or database(s) could not be read; the snapshot keeps their earlier version, if any`,
         );
       }
-      if (incomplete > 0) warnings.push(`Some blocks of ${incomplete} page(s) could not be read`);
       return {
         items,
         warnings,
@@ -713,8 +892,10 @@ export function notionOutline(
           const pageId = match[1]!;
           const name = match[2];
           if (name === undefined) {
-            // A page the last snapshot holds, whose empty copy went missing: read it again.
-            const read = await readPage(client, pageId, signal);
+            // The page as the listing read it.
+            if (await moveFromSpool(path.join(spool, item.path), target)) continue;
+            // A page the last snapshot holds, whose empty copy went missing: read it again, completely.
+            const read = await readPage(client, pageId);
             await writeAtomically(target, (temporary) => writeFile(temporary, pageJson(read)));
             continue;
           }
@@ -742,6 +923,10 @@ export function notionOutline(
       }
       return failures;
     },
+
+    async close() {
+      await rm(spool, { recursive: true, force: true });
+    },
   };
 
   /** Downloads a file from Notion's storage: a signed address, without the token. */
@@ -749,10 +934,13 @@ export function notionOutline(
     if (!url.startsWith("https://")) return [{ path: item, message: "not a file Notion hosts" }];
     let response: Response;
     try {
-      response = await fetchImpl(url, {
-        redirect: "follow",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]),
-      });
+      // The signed address holds the file's name: no trace span (Sentry) records it.
+      response = await Sentry.suppressTracing(() =>
+        fetchImpl(url, {
+          redirect: "follow",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]),
+        }),
+      );
     } catch (error) {
       if (signal.aborted) throw error;
       return [{ path: item, message: "the download broke off" }];

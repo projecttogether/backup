@@ -379,12 +379,12 @@ has no choice of teamspaces: an integration sees exactly the pages it is
 connected to, with their subpages and databases. To back up a teamspace,
 connect the integration to each of its top-level pages. Each run saves:
 
-| File                                 | Content                                                                                                                                    |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `index.json`                         | Every page and database: title, parent and address                                                                                         |
-| `pages/<page id>/page.json`          | The page with every property, and its blocks as Notion's API sends them (each block's own blocks in its `children`)                        |
-| `pages/<page id>/files/`             | The files Notion hosts: of file, image, video, audio and PDF blocks (`<block id>-<name>`), the page's cover and icon, and files properties |
-| `data-sources/<id>/data-source.json` | A database's columns; its rows are pages                                                                                                   |
+| File                                 | Content                                                                                                                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `index.json`                         | Every page and database: title, parent and address                                                                                                           |
+| `pages/<page id>/page.json`          | The page with every property, and its blocks as Notion's API sends them (each block's own blocks in its `children`)                                          |
+| `pages/<page id>/files/`             | The files Notion hosts: of file, image, video, audio and PDF blocks and callout icons (`<block id>-<name>`), the page's cover and icon, and files properties |
+| `data-sources/<id>/data-source.json` | A database's columns; its rows are pages                                                                                                                     |
 
 1. **The integration:** in Notion, as a workspace owner, under
    Settings → Connections → Develop or manage integrations, create an
@@ -398,7 +398,9 @@ connect the integration to each of its top-level pages. Each run saves:
 4. **Test** shows the integration's name and whether it sees pages.
 
 Backup speaks Notion's API version `2026-12-01`. Search lists the pages and
-databases the integration sees. A page whose edit time is that of the last
+databases the integration sees, but not always all of them: Backup also
+lists the rows of each database and the subpages and databases in each
+page. A page whose edit time is that of the last
 snapshot is not read again, and its files are not downloaded again
 ([below](#how-large-sources-fit)); a changed page is read with all its
 blocks. Notion rounds edit times to the minute, so a page edited in the
@@ -409,17 +411,20 @@ their address. Notion allows about three requests per second: a first
 backup reads every page, about one page per second.
 
 When Notion refuses the secret or its search fails, the run fails and saves
-nothing. A page that cannot be read is listed in the run's log, the run
-ends with a warning, and the snapshot holds the page's earlier version, if
-there is one. Search can lag behind: a page of the last snapshot that
+nothing. A page that cannot be read completely (any of its blocks) is listed
+in the run's log, the run ends with a warning, and the snapshot holds the
+page's earlier version, if there is one; the next run tries again. So does a
+database whose rows cannot all be listed: Notion lists at most 10,000 rows
+of a database, and rows past them that no earlier snapshot holds are
+missing. Search can lag behind: a page of the last snapshot that
 search leaves out is asked for by its ID. Deleted pages, pages in the trash
 and pages no longer shared with the integration leave the next snapshot;
 earlier snapshots keep them.
 
 Not in the backup: comments, page history, and anything the integration is
 not connected to. Blocks Notion's API cannot read show up as `unsupported`.
-In `page.json`, relations, people and mentions stop at 25 per property, as
-Notion's API sends them.
+Relations, people and mentions, which Notion's answer for a page cuts off
+at 25 per property, are read in full.
 
 ## How large sources fit
 

@@ -1,18 +1,36 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type * as Sentry from "@sentry/node";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../core/crypto";
+import type { Repository } from "../restic/restic";
 import {
   fileName,
   fileVersion,
   NOTION_VERSION,
   notionOutline,
+  spoolDir,
   testNotion,
   type NotionObject,
 } from "./notion";
-import type { Listing } from "./outline";
+import { backupOutline, removeOutline, type Listing } from "./outline";
 import type { SourceRow } from "./service";
+
+/** Whether Sentry's tracing is suppressed right now (it records outgoing requests otherwise). */
+const tracing = vi.hoisted(() => ({ suppressed: false }));
+vi.mock("@sentry/node", async (importOriginal) => ({
+  ...(await importOriginal<typeof Sentry>()),
+  suppressTracing: <T>(callback: () => T): T => {
+    tracing.suppressed = true;
+    try {
+      return callback();
+    } finally {
+      tracing.suppressed = false;
+    }
+  },
+}));
 
 const A = "aaaaaaaa-0000-4000-8000-00000000000a";
 const B = "bbbbbbbb-0000-4000-8000-00000000000b";
@@ -25,6 +43,10 @@ const PARAGRAPH = "10000000-0000-4000-8000-000000000001";
 const TOGGLE = "10000000-0000-4000-8000-000000000002";
 const IMAGE = "10000000-0000-4000-8000-000000000003";
 const LINK = "10000000-0000-4000-8000-000000000004";
+const CALLOUT = "10000000-0000-4000-8000-000000000005";
+const ROW = "20000000-0000-4000-8000-000000000001";
+const INLINE = "dadadada-0000-4000-8000-000000000002";
+const INLINE_SOURCE = "dbdbdbdb-0000-4000-8000-000000000002";
 const CHILD = B;
 const OLD = "2026-11-01T10:00:00.000Z";
 const TOKEN = "ntn_secret";
@@ -110,14 +132,29 @@ function fakeNotion() {
     files,
     /** IDs search returns, in order. */
     search: [A, B, D] as string[],
-    /** Pages Notion answers 404 for. */
+    /** The rows (page IDs) of each data source, as its query returns them. */
+    rows: { [D]: [] } as Record<string, string[]>,
+    /** Data sources whose query stops at Notion's limit. */
+    capped: new Set<string>(),
+    /** The data sources of each database. */
+    databases: {} as Record<string, string[]>,
+    /** Every value of a page's property, by "<page id>/<property id>", as property items. */
+    properties: {} as Record<string, NotionObject[]>,
+    /** Lists that go wrong, by "METHOD /path": more without a cursor, or the same cursor again. */
+    brokenLists: {} as Record<string, "no cursor" | "same cursor">,
+    /** Pages, blocks and data sources Notion answers 404 for. */
     missing: new Set<string>(),
     /** Statuses to answer before the real answer, by "METHOD /path". */
     statuses: {} as Record<string, number[]>,
     token: TOKEN,
   };
   const calls: string[] = [];
-  const downloads: { path: string; signature: string | null; authorization: string | null }[] = [];
+  const downloads: {
+    path: string;
+    signature: string | null;
+    authorization: string | null;
+    traced: boolean;
+  }[] = [];
   let signature = 0;
 
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -128,17 +165,29 @@ function fakeNotion() {
         headers: { "content-type": "application/json", ...headers },
       },
     );
-  const listOf = (items: NotionObject[], cursor: string | null | undefined) => {
+  const listOf = (
+    key: string,
+    items: NotionObject[],
+    cursor: string | null | undefined,
+    extra: Record<string, unknown> = {},
+  ) => {
     const start = Number(cursor ?? 0);
     const next = start + 2 < items.length ? String(start + 2) : null;
+    const broken = state.brokenLists[key];
     return json({
       object: "list",
       results: items.slice(start, start + 2),
-      next_cursor: next,
-      has_more: next !== null,
+      ...(broken === "no cursor"
+        ? { next_cursor: null, has_more: true }
+        : broken === "same cursor"
+          ? { next_cursor: "2", has_more: true }
+          : { next_cursor: next, has_more: next !== null }),
+      ...extra,
     });
   };
   const blocks = () => Object.values(children).flat();
+  // Search and queries send a page's title only (2026-12-01).
+  const titleOnly = (page: NotionObject) => ({ ...page, properties: { title: page.properties!.title } });
 
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -149,6 +198,7 @@ function fakeNotion() {
         path: url.pathname,
         signature: url.searchParams.get("X-Amz-Signature"),
         authorization: headers.get("authorization"),
+        traced: !tracing.suppressed,
       });
       const body = files[url.pathname];
       return body === undefined ? new Response("", { status: 404 }) : new Response(body);
@@ -168,18 +218,23 @@ function fakeNotion() {
     if (key === "POST /v1/search") {
       const body = JSON.parse(String(init?.body)) as { start_cursor?: string; page_size?: number };
       expect(body.page_size).toBe(100);
-      const results = state.search.map((id) => {
-        if (dataSources[id]) return dataSources[id];
-        // Search sends a page's title only (2026-12-01).
-        const page = pages[id]!;
-        return { ...page, properties: { title: page.properties!.title } };
-      });
-      return listOf(results, body.start_cursor);
+      const results = state.search.map((id) => dataSources[id] ?? titleOnly(pages[id]!));
+      return listOf(key, results, body.start_cursor);
     }
     if (key === "GET /v1/users/me") {
       return json({ object: "user", id: E, type: "bot", name: "Backup", bot: { workspace_name: "Example" } });
     }
-    let match = /^\/v1\/pages\/([^/]+)$/.exec(url.pathname);
+    let match = /^\/v1\/pages\/([^/]+)\/properties\/([^/]+)$/.exec(url.pathname);
+    if (match) {
+      const values = state.properties[`${match[1]}/${match[2]}`];
+      return values
+        ? listOf(key, values, url.searchParams.get("start_cursor"), {
+            type: "property_item",
+            property_item: { id: match[2], next_url: null },
+          })
+        : notFound();
+    }
+    match = /^\/v1\/pages\/([^/]+)$/.exec(url.pathname);
     if (match) {
       const page = pages[match[1]!];
       return page && !state.missing.has(match[1]!) ? json(page) : notFound();
@@ -189,13 +244,36 @@ function fakeNotion() {
       expect(url.searchParams.get("page_size")).toBe("100");
       const list = children[match[1]!];
       return list && !state.missing.has(match[1]!)
-        ? listOf(list, url.searchParams.get("start_cursor"))
+        ? listOf(key, list, url.searchParams.get("start_cursor"))
         : notFound();
     }
     match = /^\/v1\/blocks\/([^/]+)$/.exec(url.pathname);
     if (match) {
       const found = blocks().find((item) => item.id === match![1]);
       return found ? json(found) : notFound();
+    }
+    match = /^\/v1\/data_sources\/([^/]+)\/query$/.exec(url.pathname);
+    if (match && method === "POST") {
+      const id = match[1]!;
+      const body = JSON.parse(String(init?.body)) as { start_cursor?: string; page_size?: number };
+      expect(body.page_size).toBe(100);
+      const rows = state.rows[id];
+      if (!rows || state.missing.has(id)) return notFound();
+      return listOf(
+        key,
+        rows.map((row) => dataSources[row] ?? titleOnly(pages[row]!)),
+        body.start_cursor,
+        state.capped.has(id)
+          ? { request_status: { type: "incomplete", incomplete_reason: "query_result_limit_reached" } }
+          : {},
+      );
+    }
+    match = /^\/v1\/databases\/([^/]+)$/.exec(url.pathname);
+    if (match) {
+      const list = state.databases[match[1]!];
+      return list
+        ? json({ object: "database", id: match[1], data_sources: list.map((id) => ({ id, name: "Table" })) })
+        : notFound();
     }
     match = /^\/v1\/data_sources\/([^/]+)$/.exec(url.pathname);
     if (match) {
@@ -233,8 +311,11 @@ function outlineOf(
 
 const pathsOf = (listing: Listing) => listing.items.map((item) => item.path).sort();
 const itemOf = (listing: Listing, file: string) => listing.items.find((item) => item.path === file)!;
-const contentOf = (listing: Listing, file: string) =>
-  JSON.parse(String(itemOf(listing, file).content)) as Record<string, unknown>;
+/** A listed file's content: given with the item, or a page read into the spool. */
+const contentOf = (listing: Listing, file: string) => {
+  const content = itemOf(listing, file).content ?? readFileSync(path.join(spoolDir(source().id), file));
+  return JSON.parse(String(content)) as Record<string, unknown>;
+};
 /** What a snapshot of the listing holds: each path with its version. */
 const versionsOf = (listing: Listing) => new Map(listing.items.map((item) => [item.path, item.version]));
 
@@ -246,6 +327,7 @@ describe("the Notion source", () => {
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+    await removeOutline(source().id);
   });
 
   it("lists every search page, reads changed pages with their blocks, and lists their files", async () => {
@@ -315,7 +397,7 @@ describe("the Notion source", () => {
       id: D,
       object: "data_source",
     });
-    expect(itemOf(listing, `data-sources/${D}/data-source.json`).version).toBe(OLD);
+    expect(itemOf(listing, `data-sources/${D}/data-source.json`).version).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("lists an unchanged page as the last snapshot holds it, without asking Notion", async () => {
@@ -327,7 +409,8 @@ describe("the Notion source", () => {
 
     fake.calls.length = 0;
     const second = await outlineOf(fake).outline.list(previous);
-    expect(fake.calls.every((call) => call.startsWith("POST /v1/search"))).toBe(true);
+    // Search and the database's rows only.
+    expect(fake.calls.every((call) => call.startsWith("POST "))).toBe(true);
     expect(pathsOf(second)).toEqual(pathsOf(first));
     for (const item of second.items) {
       expect(item.version).toBe(itemOf(first, item.path).version);
@@ -340,12 +423,12 @@ describe("the Notion source", () => {
     fake.state.pages[B]!.last_edited_time = "2026-11-02T08:00:00.000Z";
     fake.calls.length = 0;
     const third = await outlineOf(fake).outline.list(versionsOf(first));
-    expect(fake.calls.filter((call) => !call.startsWith("POST /v1/search"))).toEqual([
+    expect(fake.calls.filter((call) => call.startsWith("GET"))).toEqual([
       `GET /v1/pages/${B}`,
       `GET /v1/blocks/${B}/children?page_size=100`,
     ]);
-    expect(itemOf(third, `pages/${B}/page.json`).content).toBeDefined();
-    expect(itemOf(third, `pages/${A}/page.json`).content).toBeUndefined();
+    expect(itemOf(third, `pages/${B}/page.json`).size).toBeGreaterThan(0);
+    expect(itemOf(third, `pages/${A}/page.json`).size).toBeNull();
   });
 
   it("reads a page edited in the last minutes again next time (Notion rounds edit times)", async () => {
@@ -438,15 +521,25 @@ describe("the Notion source", () => {
     expect(pathsOf(listing)).not.toContain(`pages/${C}/page.json`);
   });
 
-  it("marks blocks whose children Notion does not return, and saves the rest of the page", async () => {
+  it("saves no part of a page whose nested blocks cannot be read: it keeps its folder", async () => {
     const fake = fakeNotion();
+    const { outline } = outlineOf(fake);
+    const first = await outline.list(new Map());
+    fake.state.pages[A]!.last_edited_time = "2026-11-02T08:00:00.000Z";
     fake.state.missing.add(TOGGLE);
-    const listing = await outlineOf(fake).outline.list(new Map());
-    expect(listing.errors).toEqual([`pages/${A}: some blocks could not be read`]);
-    expect(listing.warnings).toEqual(["Some blocks of 1 page(s) could not be read"]);
-    const page = contentOf(listing, `pages/${A}/page.json`) as { blocks: NotionObject[] };
-    expect(page.blocks[1]).toMatchObject({ id: TOGGLE, children_unread: true });
-    expect(pathsOf(listing)).not.toContain(PHOTO);
+    const listing = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(listing.errors).toEqual([`pages/${A}: Notion does not share this with the integration`]);
+    expect(pathsOf(listing).some((file) => file.startsWith(`pages/${A}/`))).toBe(false);
+    expect(listing.keep!(`pages/${A}/page.json`)).toBe(true);
+    expect(listing.keep!(PHOTO)).toBe(true);
+    await expect(stat(path.join(spoolDir(source().id), `pages/${A}`))).rejects.toThrow();
+
+    // Read again for an empty copy that went missing: a failure, nothing written.
+    const unchanged = { ...itemOf(first, `pages/${A}/page.json`), content: undefined };
+    expect(await outlineOf(fake).outline.fetch([unchanged], root)).toEqual([
+      { path: `pages/${A}/page.json`, message: "Notion does not share this with the integration" },
+    ]);
+    expect(await readdir(root)).toEqual([]);
   });
 
   it("asks for pages of the last snapshot that search left out; deleted ones leave", async () => {
@@ -473,6 +566,203 @@ describe("the Notion source", () => {
     fake.state.search = [A];
     const listing = await outlineOf(fake).outline.list(new Map());
     expect(pathsOf(listing)).toContain(`pages/${B}/page.json`);
+  });
+
+  it("lists the rows of each database, also those search leaves out; a query that fails keeps them", async () => {
+    const fake = fakeNotion();
+    const row = (id: string, dataSource: string, text: string): NotionObject => ({
+      object: "page",
+      id,
+      last_edited_time: OLD,
+      parent: { type: "data_source_id", data_source_id: dataSource },
+      properties: { title: title(text) },
+    });
+    // A row of the searched database, and an inline database in B with a row: search sends neither.
+    fake.state.pages[ROW] = row(ROW, D, "Write the handbook");
+    fake.state.pages[C] = row(C, INLINE_SOURCE, "Plan the offsite");
+    fake.state.children[ROW] = [];
+    fake.state.children[C] = [];
+    fake.state.rows[D] = [ROW];
+    fake.state.children[B] = [block(INLINE, "child_database", { title: "Offsites" })];
+    fake.state.databases[INLINE] = [INLINE_SOURCE];
+    fake.state.dataSources[INLINE_SOURCE] = {
+      object: "data_source",
+      id: INLINE_SOURCE,
+      last_edited_time: OLD,
+      title: [{ plain_text: "Offsites" }],
+      parent: { type: "database_id", database_id: INLINE },
+      properties: {},
+    };
+    fake.state.rows[INLINE_SOURCE] = [C];
+    const first = await outlineOf(fake).outline.list(new Map());
+    expect(first.errors).toEqual([]);
+    expect(pathsOf(first)).toEqual(
+      expect.arrayContaining([
+        `pages/${ROW}/page.json`,
+        `pages/${C}/page.json`,
+        `data-sources/${INLINE_SOURCE}/data-source.json`,
+      ]),
+    );
+
+    // One query fails, the other stops at Notion's limit: errors, and the rows of the last snapshot stay.
+    fake.state.missing.add(D);
+    fake.state.capped.add(INLINE_SOURCE);
+    fake.calls.length = 0;
+    const second = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(second.errors).toEqual([
+      `data-sources/${D}: Notion does not share this with the integration`,
+      `data-sources/${INLINE_SOURCE}: Notion lists at most 10,000 of its rows`,
+    ]);
+    expect(second.keep!(`data-sources/${D}/data-source.json`)).toBe(true);
+    expect(pathsOf(second)).toEqual(pathsOf(first));
+    expect(fake.calls).toContain(`GET /v1/pages/${ROW}`);
+  });
+
+  it("reads relations, people and mentions that Notion cuts off at 25 in full", async () => {
+    const fake = fakeNotion();
+    const id = (prefix: number, index: number) =>
+      `${prefix}0000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    const related = Array.from({ length: 30 }, (_, index) => ({ id: id(3, index) }));
+    const people = Array.from({ length: 30 }, (_, index) => ({ object: "user", id: id(4, index) }));
+    const mentions = Array.from({ length: 30 }, (_, index) => ({
+      type: "mention",
+      mention: { type: "page", page: { id: id(5, index) } },
+      plain_text: "Page",
+    }));
+    const item = (property: string, type: string) => (value: unknown) => ({
+      object: "property_item",
+      id: property,
+      type,
+      [type]: value,
+    });
+    Object.assign(fake.state.pages[A]!.properties!, {
+      Related: { id: "r%3Ae", type: "relation", relation: related.slice(0, 25), has_more: true },
+      Owners: { id: "own", type: "people", people: people.slice(0, 25) },
+      Notes: { id: "nt", type: "rich_text", rich_text: mentions.slice(0, 25) },
+      Few: { id: "few", type: "people", people: people.slice(0, 2) },
+    });
+    fake.state.properties[`${A}/r%3Ae`] = related.map(item("r%3Ae", "relation"));
+    fake.state.properties[`${A}/own`] = people.map(item("own", "people"));
+    fake.state.properties[`${A}/nt`] = mentions.map(item("nt", "rich_text"));
+    const listing = await outlineOf(fake).outline.list(new Map());
+    expect(listing.errors).toEqual([]);
+    const { properties } = (contentOf(listing, `pages/${A}/page.json`) as { page: NotionObject }).page;
+    expect(properties!.Related).toEqual({
+      id: "r%3Ae",
+      type: "relation",
+      relation: related,
+      has_more: false,
+    });
+    expect(properties!.Owners).toEqual({ id: "own", type: "people", people });
+    expect(properties!.Notes).toEqual({ id: "nt", type: "rich_text", rich_text: mentions });
+    expect(fake.calls).toContain(`GET /v1/pages/${A}/properties/r%3Ae?page_size=100&start_cursor=2`);
+    expect(fake.calls.some((call) => call.includes("/properties/few"))).toBe(false);
+  });
+
+  it("asks again for a child page whose first reading failed while its parent stays unchanged", async () => {
+    const fake = fakeNotion();
+    fake.state.search = [A, D];
+    fake.state.statuses[`GET /v1/blocks/${B}/children`] = [403];
+    const first = await outlineOf(fake).outline.list(new Map());
+    expect(first.errors).toEqual([`pages/${B}: Notion refused: the integration may not read this`]);
+    // The parent's version names its child pages and databases.
+    expect(JSON.parse(itemOf(first, `pages/${A}/page.json`).version)).toEqual([
+      OLD,
+      expect.any(Array),
+      [B],
+      [],
+    ]);
+
+    const second = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(second.errors).toEqual([]);
+    expect(itemOf(second, `pages/${A}/page.json`).size).toBeNull();
+    expect(itemOf(second, `pages/${B}/page.json`).size).toBeGreaterThan(0);
+  });
+
+  it("versions a database's columns by their content, not by a time or a file's signature", async () => {
+    const fake = fakeNotion();
+    const file = `data-sources/${D}/data-source.json`;
+    fake.state.dataSources[D]!.icon = hosted("f-tasks", "tasks.png");
+    const first = await outlineOf(fake).outline.list(new Map());
+    const second = await outlineOf(fake).outline.list(versionsOf(first));
+    expect(String(itemOf(second, file).content)).not.toBe(String(itemOf(first, file).content));
+    expect(itemOf(second, file).version).toBe(itemOf(first, file).version);
+    fake.state.dataSources[D]!.properties!.Due = { id: "due", type: "date", date: {} };
+    const third = await outlineOf(fake).outline.list(versionsOf(second));
+    expect(itemOf(third, file).version).not.toBe(itemOf(first, file).version);
+  });
+
+  it("spools the pages it reads beside the copy, moves them in when asked, and removes the spool", async () => {
+    const fake = fakeNotion();
+    const { outline } = outlineOf(fake);
+    const spool = spoolDir(source().id);
+    await outline.list(new Map());
+    await writeFile(path.join(spool, "left-over"), "x");
+    const listing = await outline.list(new Map());
+    expect(await readdir(spool)).toEqual(["pages"]);
+    const page = itemOf(listing, `pages/${B}/page.json`);
+    expect(page.content).toBeUndefined();
+    expect(page.size).toBe((await stat(path.join(spool, page.path))).size);
+
+    fake.calls.length = 0;
+    expect(await outline.fetch([page], root)).toEqual([]);
+    expect(fake.calls).toEqual([]);
+    expect(JSON.parse(await readFile(path.join(root, page.path), "utf8"))).toMatchObject({ page: { id: B } });
+    await expect(stat(path.join(spool, page.path))).rejects.toThrow();
+
+    // The backup removes the spool once it ends, also when it fails.
+    fake.state.token = "ntn_other";
+    await expect(
+      backupOutline({
+        sourceId: source().id,
+        repository: { url: "s3:https://storage.example.org/backups" } as Repository,
+        source: outline,
+        signal: new AbortController().signal,
+        log: async () => undefined,
+      }),
+    ).rejects.toThrow("Notion refused the token");
+    await expect(stat(spool)).rejects.toThrow();
+  });
+
+  it("backs up a callout's icon that Notion hosts, with a fresh address", async () => {
+    const fake = fakeNotion();
+    fake.state.children[B] = [
+      block(CALLOUT, "callout", { rich_text: [], icon: hosted("f-icon", "warning.png") }),
+    ];
+    fake.state.files["/space/f-icon/warning.png"] = "icon";
+    const { outline } = outlineOf(fake);
+    const listing = await outline.list(new Map());
+    const icon = `pages/${B}/files/${CALLOUT}-warning.png`;
+    expect(pathsOf(listing)).toContain(icon);
+    fake.calls.length = 0;
+    expect(await outline.fetch([itemOf(listing, icon)], root)).toEqual([]);
+    expect(fake.calls).toEqual([`GET /v1/blocks/${CALLOUT}`]);
+    expect(await readFile(path.join(root, icon), "utf8")).toBe("icon");
+  });
+
+  it("downloads files without a trace span: their signed addresses hold file names", async () => {
+    const fake = fakeNotion();
+    const { outline } = outlineOf(fake);
+    const listing = await outline.list(new Map());
+    expect(await outline.fetch([itemOf(listing, PHOTO)], root)).toEqual([]);
+    expect(fake.downloads).toMatchObject([{ path: "/space/f-photo/photo%201.png", traced: false }]);
+  });
+
+  it("never takes a list that goes on without a new cursor as complete", async () => {
+    // Search: the run fails.
+    for (const broken of ["no cursor", "same cursor"] as const) {
+      const fake = fakeNotion();
+      fake.state.brokenLists["POST /v1/search"] = broken;
+      await expect(outlineOf(fake).outline.list(new Map())).rejects.toThrow(
+        "Notion's list could not be read to its end",
+      );
+    }
+    // A page's blocks: the page cannot be read, and keeps its folder.
+    const fake = fakeNotion();
+    fake.state.brokenLists[`GET /v1/blocks/${A}/children`] = "no cursor";
+    const listing = await outlineOf(fake).outline.list(new Map());
+    expect(listing.errors).toEqual([`pages/${A}: Notion's list could not be read to its end`]);
+    expect(listing.keep!(`pages/${A}/page.json`)).toBe(true);
   });
 
   it("fails when Notion refuses the token, and stops when the run is cancelled", async () => {
