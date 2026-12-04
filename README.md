@@ -2,7 +2,7 @@
 
 ProjectTogether's open-source backup app. Self-hosted backups of what an
 organization cannot lose: the database and files of its apps, Google Drive,
-Personio, and S3 buckets, encrypted and deduplicated into one repository in
+Personio, S3 buckets and GitHub repositories, encrypted and deduplicated into one repository in
 S3-compatible storage such as Hetzner Object Storage.
 
 - **One dashboard.** Every source with its status (OK, failed, overdue,
@@ -21,6 +21,8 @@ S3-compatible storage such as Hetzner Object Storage.
 - **S3 buckets:** the objects of an S3-compatible bucket, or of one folder
   in it, through a read-only key; for example the uploads an app keeps in a
   bucket.
+- **GitHub:** repositories with every branch, tag and pull request, and
+  their wikis, as git bundles, through a read-only token.
 - **restic does the work:** encryption, deduplication, compression,
   snapshots, retention per source and integrity checks. One schedule and
   one retention per source; a daily upkeep.
@@ -39,7 +41,7 @@ S3-compatible storage such as Hetzner Object Storage.
 - **Deploys at any time:** a restart during a backup queues a scheduled
   backup again, once, so an upgrade never costs a day's backup.
 
-Hono server, React web app, PostgreSQL, restic, rclone, one Docker image; the
+Hono server, React web app, PostgreSQL, restic, rclone, git, one Docker image; the
 backup agent is a Go program with an image of its own.
 
 ## Documentation
@@ -48,7 +50,7 @@ backup agent is a Go program with an image of its own.
   Storage with Object Lock and lifecycle rules), settings from the command
   line, upgrades, builds and deploys.
 - [Sources](docs/sources.md): connecting apps (through the backup agent),
-  Google Drive, Personio and S3 buckets.
+  Google Drive, Personio, S3 buckets and GitHub.
 - [Restore](docs/restore.md): getting data back, with or without the app.
 - [Configuration](docs/configuration.md): every environment variable.
 - [Architecture](docs/architecture.md): how it works inside.
@@ -66,7 +68,7 @@ npm run dev
 ```
 
 The development server needs `restic` on the `PATH` (and `rclone` for Google
-Drive and S3 buckets). Open http://localhost:5173 and sign in as
+Drive and S3 buckets, `git` for GitHub). Open http://localhost:5173 and sign in as
 `ada@example.org` (password `backups-dev`). Set the target under
 **Settings → Target** with the values in `.env.example`, create the
 repository, then add a source.

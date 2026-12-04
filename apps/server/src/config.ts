@@ -62,14 +62,15 @@ const schema = z
     WEB_DIST_DIR: optional(z.string()),
     MIGRATIONS_DIR: optional(z.string()),
     /**
-     * Local data: the outlines of Google Drive, S3 buckets and Personio
+     * Local data: the outlines of Google Drive, S3 buckets, Personio and GitHub
      * (`staging/`, with their manifests in `outline/`), the downloads of a run,
      * and restic's cache (`cache/`). Keep it on a volume.
      */
     DATA_DIR: withDefault(z.string(), ".data"),
-    /** The restic and rclone programs (the image has both on the PATH). */
+    /** The restic, rclone and git programs (the image has them on the PATH). */
     RESTIC_BINARY: withDefault(z.string(), "restic"),
     RCLONE_BINARY: withDefault(z.string(), "rclone"),
+    GIT_BINARY: withDefault(z.string(), "git"),
     /** pg_dump for this app's own database (the image has version 18). */
     PG_DUMP_BINARY: withDefault(z.string(), "pg_dump"),
     /** Size of the parts in which agents send their stream, in MiB. Proxies must accept bodies this large. */

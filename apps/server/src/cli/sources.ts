@@ -51,6 +51,10 @@ function row(source: Source): SettingRow {
   } else if (source.kind === "personio") {
     hints.push(`client ${source.config.clientId}`);
     if (source.config.clientSecretHint) hints.push(`secret ${source.config.clientSecretHint}`);
+  } else if (source.kind === "github") {
+    const count = source.config.repositories.length;
+    hints.push(`${count} ${count === 1 ? "repository" : "repositories"}`);
+    if (source.config.tokenHint) hints.push(`token ${source.config.tokenHint}`);
   } else {
     const { endpoint, bucket, prefix } = source.config;
     hints.push(

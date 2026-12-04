@@ -22,11 +22,13 @@ const PUBLIC_HOSTS = new Set([
   // The image's tools and their documentation.
   "restic.net",
   "rclone.org",
+  "git-scm.com",
   "www.postgresql.org",
   "apt.postgresql.org",
   "docs.docker.com",
   // What the sources and the docs connect to.
   "api.personio.de",
+  "api.github.com",
   "www.googleapis.com",
   "console.cloud.google.com",
   "admin.google.com",

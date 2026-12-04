@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { AGENT_TOKEN_PREFIX } from "@backup/shared/api/agent";
 import type {
   DriveConfig,
+  GithubConfig,
   ParsedSourceInput,
   PersonioConfig,
   S3BucketConfig,
@@ -94,7 +95,7 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
     db,
     rows.map((row) => row.id),
   );
-  return rows.map((row) => {
+  return rows.map((row): Source => {
     const latest = newest.get(row.id) ?? null;
     const active = latest && ["queued", "running"].includes(latest.status) ? latest : null;
     const base = {
@@ -148,6 +149,18 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         config: {
           ...(row.config as S3BucketConfig),
           secretAccessKeyHint: secret ? secretHint(secret) : null,
+        },
+        agent: null,
+      };
+    }
+    if (row.kind === "github") {
+      const token = decryptOrNull(row.secrets.token);
+      return {
+        ...base,
+        kind: "github",
+        config: {
+          repositories: (row.config as GithubConfig).repositories,
+          tokenHint: token ? secretHint(token) : null,
         },
         agent: null,
       };
@@ -237,6 +250,18 @@ function secretsOf(input: ParsedSourceInput, stored: Record<string, string>): Re
     }
     return { secretAccessKey: stored.secretAccessKey };
   }
+  if (input.kind === "github") {
+    const token = input.secrets.token?.trim();
+    if (token) {
+      // It goes into an HTTP header: printable characters only.
+      if (!/^[\x21-\x7e]+$/.test(token)) {
+        throw validationError({ "secrets.token": "Paste the token as GitHub shows it" });
+      }
+      return { token: encryptSecret(token) };
+    }
+    if (!stored.token) throw validationError({ "secrets.token": "Enter the token" });
+    return { token: stored.token };
+  }
   return {};
 }
 
@@ -246,6 +271,7 @@ function configOf(input: ParsedSourceInput): Record<string, unknown> {
     return { ...input.config, baseUrl: input.config.baseUrl.replace(/\/+$/, "") };
   if (input.kind === "s3_bucket")
     return { ...input.config, endpoint: input.config.endpoint.replace(/\/+$/, "") };
+  if (input.kind === "github") return { repositories: input.config.repositories };
   return {};
 }
 

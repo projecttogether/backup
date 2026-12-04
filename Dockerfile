@@ -1,11 +1,11 @@
 # One image for every process. The command selects the role:
 #   all      web app and worker (default)
 #   web      web app and the agents' uploads (port 3000)
-#   worker   schedules, Google Drive, S3 bucket and Personio backups, upkeep, alerts
+#   worker   schedules, Google Drive, S3 bucket, Personio and GitHub backups, upkeep, alerts
 #   migrate  apply database migrations, then exit
 #   cli …    the operator command, e.g. `cli settings list` (docs/deployment.md)
-# The image has restic (backups), rclone (Google Drive, S3 buckets) and pg_dump 18 (this
-# app's own database).
+# The image has restic (backups), rclone (Google Drive, S3 buckets), git (GitHub) and
+# pg_dump 18 (this app's own database).
 
 FROM node:26.13.1-bookworm-slim AS base
 WORKDIR /app
@@ -67,11 +67,11 @@ RUN set -eu; \
     curl -fsSL -o /tmp/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
 
 FROM node:26.13.1-bookworm-slim AS runtime
-# restic and rclone need the CA certificates for HTTPS; pg_dump 18 comes from
-# the PostgreSQL project's apt repository.
+# restic, rclone and git need the CA certificates for HTTPS; git clones GitHub
+# repositories; pg_dump 18 comes from the PostgreSQL project's apt repository.
 COPY --from=tools /tmp/pgdg.asc /usr/share/keyrings/pgdg.asc
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates git \
     && echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
       > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
@@ -85,7 +85,7 @@ ENV NODE_ENV=production \
     PG_DUMP_BINARY=/usr/lib/postgresql/18/bin/pg_dump \
     WORKER_HEARTBEAT_FILE=/tmp/worker-heartbeat
 WORKDIR /app
-# Local copies of Google Drive, S3 buckets and Personio, and restic's cache; mount a volume here (compose.yaml).
+# Local copies of Google Drive, S3 buckets, Personio and GitHub, and restic's cache; mount a volume here (compose.yaml).
 RUN mkdir -p /data && chown -R node:node /data
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/package.json ./package.json

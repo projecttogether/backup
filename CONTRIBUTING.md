@@ -7,9 +7,9 @@ has the layout and the rules; this file has the setup and the checks.
 ## Development setup
 
 Requirements: Node.js 26, Docker with Compose, and
-[restic](https://restic.net) 0.19 and [rclone](https://rclone.org) on the
-`PATH` (the integration tests and the Google Drive and S3 bucket sources use
-rclone).
+[restic](https://restic.net) 0.19, [rclone](https://rclone.org) and git on
+the `PATH` (the integration tests and the Google Drive and S3 bucket sources
+use rclone; the GitHub source and its unit tests use git).
 
 ```sh
 docker compose -f compose.dev.yaml up -d

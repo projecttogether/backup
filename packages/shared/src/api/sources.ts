@@ -20,10 +20,12 @@ import {
  *   personio      people with their attributes, and their documents
  *   s3_bucket     the objects of an S3-compatible bucket (or of a folder
  *                 in it), through a read-only key (rclone)
+ *   github        GitHub repositories and their wikis, each a git bundle,
+ *                 through a read-only token (git)
  * Secrets (keys, client secrets) are write-only: the API answers with hints.
  */
 
-export const SOURCE_KINDS = ["app", "google_drive", "personio", "s3_bucket"] as const;
+export const SOURCE_KINDS = ["app", "google_drive", "personio", "s3_bucket", "github"] as const;
 export const sourceKindSchema = z.enum(SOURCE_KINDS);
 export type SourceKind = z.infer<typeof sourceKindSchema>;
 
@@ -134,6 +136,55 @@ export const s3BucketConfigViewSchema = s3BucketConfigSchema.extend({
   secretAccessKeyHint: z.string().nullable(),
 });
 
+/* ---------- GitHub ---------- */
+
+/**
+ * A repository as owner/name: the account of letters, digits and hyphens, the
+ * name of letters, digits, ".", "-" and "_". A pasted address
+ * (https://github.com/owner/name.git) becomes owner/name.
+ */
+export const GITHUB_REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
+
+export const githubRepositorySchema = z.preprocess(
+  (value) =>
+    typeof value === "string"
+      ? value
+          .trim()
+          .replace(/^https:\/\/github\.com\//i, "")
+          .replace(/\/+$/, "")
+          .replace(/\.git$/i, "")
+      : value,
+  z.string().regex(GITHUB_REPOSITORY, {
+    error: (issue) => `${String(issue.input).slice(0, 150)}: use owner/name, e.g. acme/website`,
+  }),
+);
+
+export const githubConfigSchema = z.object({
+  /** owner/name of each repository; the same one twice (in any case) counts once. */
+  repositories: z
+    .array(githubRepositorySchema)
+    .min(1, "Add at least one repository")
+    .max(200, "At most 200 repositories")
+    .transform((list) => {
+      const seen = new Set<string>();
+      return list.filter((repository) => {
+        const key = repository.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }),
+});
+export type GithubConfig = z.infer<typeof githubConfigSchema>;
+
+/** A fine-grained token with read access to Contents and Metadata, or a classic one with `repo`. */
+export const githubSecretsInputSchema = z.object({ token: secretInput(500) });
+
+export const githubConfigViewSchema = z.object({
+  repositories: z.array(z.string()),
+  tokenHint: z.string().nullable(),
+});
+
 /* ---------- Sources ---------- */
 
 /**
@@ -193,6 +244,7 @@ export const sourceSchema = z.discriminatedUnion("kind", [
     config: s3BucketConfigViewSchema,
     agent: z.null(),
   }),
+  z.object({ ...sourceBase, kind: z.literal("github"), config: githubConfigViewSchema, agent: z.null() }),
 ]);
 export type Source = z.infer<typeof sourceSchema>;
 
@@ -227,6 +279,12 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
     config: s3BucketConfigSchema,
     secrets: s3BucketSecretsInputSchema.default({}),
   }),
+  z.object({
+    ...inputBase,
+    kind: z.literal("github"),
+    config: githubConfigSchema,
+    secrets: githubSecretsInputSchema.default({}),
+  }),
 ]);
 export type SourceInput = z.input<typeof sourceInputSchema>;
 export type ParsedSourceInput = z.output<typeof sourceInputSchema>;
@@ -247,7 +305,7 @@ export const sourceTestSchema = z.object({
   items: z.number().nullable(),
   /** Their size in bytes, when known. */
   bytes: z.number().nullable(),
-  /** Free space in the data volume for downloads (Google Drive, S3 bucket), in bytes. */
+  /** Free space in the data volume for downloads (Google Drive, S3 bucket, GitHub), in bytes. */
   freeBytes: z.number().nullable(),
 });
 export type SourceTest = z.infer<typeof sourceTestSchema>;
@@ -268,4 +326,5 @@ export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
   google_drive: "Google Drive",
   personio: "Personio",
   s3_bucket: "S3 bucket",
+  github: "GitHub",
 };

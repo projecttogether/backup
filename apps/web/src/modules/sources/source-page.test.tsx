@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentInfo, appSource, driveSource, IDS, run, s3Source } from "@/test-fixtures";
+import { agentInfo, appSource, driveSource, githubSource, IDS, run, s3Source } from "@/test-fixtures";
 import { renderPage, requests, stubApi } from "@/test-utils";
 import { SourcePage } from "./source-page";
 
@@ -175,5 +175,15 @@ describe("source page", () => {
     renderPage(<SourcePage id={IDS.s3} />);
     expect(await screen.findByText("acme-media/originals")).toBeVisible();
     expect(screen.getByText("https://fsn1.your-objectstorage.com")).toBeVisible();
+  });
+
+  it("names a GitHub source's repositories, the first ten of them", async () => {
+    const repositories = Array.from({ length: 12 }, (_, index) => `acme/repo-${index + 1}`);
+    stubSource(githubSource({ config: { repositories, tokenHint: "…c0de" } }));
+    renderPage(<SourcePage id={IDS.github} />);
+    expect(await screen.findByText("acme/repo-1")).toBeVisible();
+    expect(screen.getByText("acme/repo-10")).toBeVisible();
+    expect(screen.queryByText("acme/repo-11")).not.toBeInTheDocument();
+    expect(screen.getByText("and 2 more")).toBeVisible();
   });
 });

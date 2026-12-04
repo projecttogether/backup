@@ -21,6 +21,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { SecretField } from "@/components/ui/secret-field";
 import { SecretInput } from "@/components/ui/secret-input";
 import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { HOURLY_STEPS, type Retention } from "@backup/shared/api/schedule";
 import { sourceInputSchema, type Source, type SourceKind } from "@backup/shared/api/sources";
 import { describedBy, FormErrors, SwitchField, TextField } from "@/components/form-fields";
@@ -46,7 +47,7 @@ export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 
 /** Paths of the fields this form shows; other messages go above the buttons. */
 const SHOWN =
-  /^(name|enabled|schedule(\..+)?|retention(\..+)?|config\.(.+)|secrets\.(serviceAccountKey|clientSecret|secretAccessKey))$/;
+  /^(name|enabled|schedule(\..+)?|retention(\..+)?|config\.(.+)|secrets\.(serviceAccountKey|clientSecret|secretAccessKey|token))$/;
 
 const RETENTION_LABELS = {
   last: "keepLast",
@@ -524,6 +525,53 @@ function S3BucketCard({ values, change, errors, source }: Part & { source?: Sour
   );
 }
 
+function GithubCard({ values, change, errors, source }: Part & { source?: Source }) {
+  const t = useT(messages);
+  const hint = source?.kind === "github" ? source.config.tokenHint : null;
+  const repositoriesError = errorAt(errors, "config.repositories");
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("githubTitle")}</h2>
+        </CardTitle>
+        <CardDescription>{t("githubHelp")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <Field data-invalid={repositoriesError ? true : undefined}>
+          <FieldLabel htmlFor="github-repositories">{t("githubRepositories")}</FieldLabel>
+          <Textarea
+            id="github-repositories"
+            rows={5}
+            spellCheck={false}
+            autoComplete="off"
+            className="font-mono"
+            placeholder={"acme/website\nacme/handbook"}
+            value={values.repositories}
+            aria-invalid={repositoriesError ? true : undefined}
+            aria-describedby={describedBy("github-repositories", true, repositoriesError)}
+            onChange={(event) => change("repositories", event.target.value)}
+          />
+          <FieldDescription id="github-repositories-hint">{t("githubRepositoriesHint")}</FieldDescription>
+          {repositoriesError ? (
+            <FieldError id="github-repositories-error">{repositoriesError}</FieldError>
+          ) : null}
+        </Field>
+        <SecretField
+          id="github-token"
+          label={t("githubToken")}
+          stored={hint !== null}
+          hint={hint}
+          description={t("githubTokenHint")}
+          value={values.token}
+          onChange={(value) => change("token", value)}
+          error={errors["secrets.token"]}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Adds a source of a kind, or changes one (`source`). */
 export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source }) {
   const t = useT(messages);
@@ -612,6 +660,7 @@ export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source
         {kind === "google_drive" ? <DriveCard {...part} source={source} /> : null}
         {kind === "personio" ? <PersonioCard {...part} source={source} /> : null}
         {kind === "s3_bucket" ? <S3BucketCard {...part} source={source} /> : null}
+        {kind === "github" ? <GithubCard {...part} source={source} /> : null}
         <FormErrors messages={formMessages} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button

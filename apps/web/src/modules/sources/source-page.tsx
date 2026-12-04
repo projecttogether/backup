@@ -152,6 +152,9 @@ function DeleteDialog(props: { source: Source; open: boolean; onOpenChange: (ope
   );
 }
 
+/** Repositories the overview names; the edit page has all of them. */
+const SHOWN_REPOSITORIES = 10;
+
 function OverviewCard({ source }: { source: Source }) {
   const t = useT(messages);
   const format = useFormatter();
@@ -190,6 +193,24 @@ function OverviewCard({ source }: { source: Source }) {
                 <code className="font-mono text-xs break-all">{source.config.endpoint}</code>
               </Detail>
             </>
+          ) : null}
+          {source.kind === "github" ? (
+            <Detail label={t("repositories")}>
+              <ul className="grid gap-0.5">
+                {source.config.repositories.slice(0, SHOWN_REPOSITORIES).map((repository) => (
+                  <li key={repository}>
+                    <code className="font-mono text-xs break-all">{repository}</code>
+                  </li>
+                ))}
+                {source.config.repositories.length > SHOWN_REPOSITORIES ? (
+                  <li className="text-muted-foreground">
+                    {t("moreRepositories", {
+                      count: source.config.repositories.length - SHOWN_REPOSITORIES,
+                    })}
+                  </li>
+                ) : null}
+              </ul>
+            </Detail>
           ) : null}
           <Detail label={t("lastSnapshot")}>
             {source.lastSnapshot ? (
