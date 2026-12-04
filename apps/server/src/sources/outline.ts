@@ -50,7 +50,8 @@ import {
  * The manifest is the truth about the outline: each entry's file is in the
  * parent snapshot with that size and time. An entry is added only after a
  * snapshot holds its file; removing one is always safe (the file is
- * downloaded again).
+ * downloaded again). A downloaded file never has the size and time of the
+ * parent's version of it: restic would keep that version without reading.
  */
 
 /** A file of the source, as the source lists it. */
@@ -406,6 +407,8 @@ export async function backupOutline(options: {
   await mkdir(root, { recursive: true });
   const { manifest, adopt } = await openManifest(sourceId, root, repository, log, signal);
   const { entries } = manifest;
+  /** The files of the parent snapshot, with their size and time. */
+  let parentFiles = new Map(entries);
 
   const listing = await options.source.list();
   signal.throwIfAborted();
@@ -503,6 +506,14 @@ export async function backupOutline(options: {
     downloads.push(item);
   }
 
+  // Files with content that wait for a later part go now: restic would read them before their part.
+  for (const item of downloads) {
+    const entry = entries.get(item.path);
+    if (local.has(item.path) && !(entry && matches(local.get(item.path), entry))) {
+      await rm(path.join(root, item.path), { force: true });
+    }
+  }
+
   const free = (await freeBytes(root)) ?? 0;
   const partBytes = options.partBytes ?? Math.max(1e9, Math.floor(free / 2));
   const parts = planParts(downloads, partBytes, options.source.unknownSize);
@@ -546,7 +557,10 @@ export async function backupOutline(options: {
       const file = path.join(root, item.path);
       const found = await statFile(file);
       if (found) {
-        const mtime = wholeSeconds(item.modTime?.getTime() ?? found.mtimeMs);
+        let mtime = wholeSeconds(item.modTime?.getTime() ?? found.mtimeMs);
+        // Changed within the same second, with the same size: restic would keep the parent's version.
+        const before = parentFiles.get(item.path);
+        if (before && before.size === found.size && before.mtime === mtime) mtime += 1;
         await utimes(file, mtime, mtime);
         pending.set(item.path, { version: item.version, size: found.size, mtime });
         continue;
@@ -582,19 +596,26 @@ export async function backupOutline(options: {
       },
     });
     if (read.length > 0) {
-      // restic read files that hold no content: the snapshot would hold zeros for them.
+      // restic read files that hold no content: the snapshot would hold zeros for them. The
+      // outline no longer matches the parent, so it starts again: the next run downloads everything.
       await forgetSnapshots(repository, [result.snapshotId], signal).catch(() => undefined);
-      for (const item of read) {
-        entries.delete(item);
-        await rm(path.join(root, item), { force: true });
-      }
-      await writeManifest(sourceId, manifest);
+      await emptyCopy(root);
+      await writeManifest(sourceId, { ...manifest, parent: null, entries: new Map() });
       throw new Error(
-        `restic read ${read.length} file(s) of the local copy that hold no content, so the snapshot was removed; the next backup downloads them again`,
+        `restic read ${read.length} file(s) of the local copy that hold no content, so the snapshot was removed; the next backup downloads everything again`,
       );
     }
     for (const [item, entry] of pending) entries.set(item, entry);
+    // Files restic could not read are not in the snapshot.
+    for (const file of result.unreadable) {
+      if (!file.startsWith(`${root}/`)) continue;
+      const item = file.slice(root.length + 1);
+      entries.delete(item);
+      pending.delete(item);
+      await rm(file, { force: true });
+    }
     manifest.parent = result.snapshotId;
+    parentFiles = new Map(entries);
     await writeManifest(sourceId, manifest);
     errors.push(...result.errors.slice(0, 50));
     if (result.incomplete) warnings.push("Some files of the local copy could not be read");

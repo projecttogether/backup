@@ -147,6 +147,20 @@ describe("backups through an outline, with the real restic", () => {
     expect(snapshots[0]!.files).toBe(2);
   });
 
+  it("saves a change of the same size within the same second", async () => {
+    const files = { "a.txt": { content: "version 1", time: "2026-11-01T10:00:00.123Z" } };
+    const fake = fakeSource(files);
+    await run(fake.source);
+    files["a.txt"] = { content: "version 2", time: "2026-11-01T10:00:00.789Z" };
+    const second = await run(fake.source);
+    expect(fake.fetched).toEqual([["a.txt"], ["a.txt"]]);
+    expect(await contentOf(second.snapshotId, "a.txt")).toBe("version 2");
+    // The next run finds the file as the manifest says: nothing to download.
+    const third = await run(fake.source);
+    expect(fake.fetched).toHaveLength(2);
+    expect(await contentOf(third.snapshotId, "a.txt")).toBe("version 2");
+  });
+
   it("downloads a large source in parts, with snapshots in between that it forgets", async () => {
     const fake = fakeSource({
       "1.txt": { content: "0123456789", time: "2026-11-01T10:00:00Z" },
@@ -206,7 +220,7 @@ describe("backups through an outline, with the real restic", () => {
     );
     expect(await listSnapshots(repository, sourceTag(sourceId))).toHaveLength(1);
 
-    // The next run downloads the file again.
+    // The next run starts again and downloads everything.
     const third = await run(fake.source);
     expect(fake.fetched.at(-1)).toEqual(["a.txt"]);
     expect(await contentOf(third.snapshotId, "a.txt")).toBe("precious");

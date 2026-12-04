@@ -138,13 +138,17 @@ outline does the rest:
 3. **Snapshot:** `restic backup --parent <parent> --ignore-inode
 --ignore-ctime --verbose --json`: restic takes each file whose size and
    time match the parent from it without reading. Times are whole seconds
-   (Node sets fractions inexactly; restic compares to the nanosecond). Each
-   part but the last gets the tag `partial:<source id>`; the last the
-   source's tag. Then the run forgets the partial snapshots.
+   (Node sets fractions inexactly; restic compares to the nanosecond). A
+   download with the size and time of the parent's version (changed within
+   the same second) gets one second more, or restic would keep that
+   version. Without a parent (a new outline), every file holds its content
+   and `--force` reads them all: restic would otherwise pick a parent of its
+   own. Each part but the last gets the tag `partial:<source id>`; the last
+   the source's tag. Then the run forgets the partial snapshots.
 4. **Check:** restic reports each file it read (`verbose_status` new or
    modified). A file read that the run did not download holds no content:
-   the run forgets the snapshot, drops those files from the manifest (the
-   next run downloads them) and fails.
+   the run forgets the snapshot, starts a new outline (the next run
+   downloads everything) and fails. Files restic could not read (exit code 3) leave the manifest: the snapshot does not hold them.
 5. **Empty:** the manifest takes the downloaded files with the new parent
    (written under a temporary name, then renamed), and they are emptied:
    truncated to 0, then to their size, and their time set again.

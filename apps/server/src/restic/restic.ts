@@ -245,6 +245,8 @@ export type BackupResult = {
   /** Items restic could not read (exit code 3): the snapshot exists without them. */
   incomplete: boolean;
   errors: string[];
+  /** The paths of the items restic could not read. */
+  unreadable: string[];
 };
 
 function statsOf(summary: Summary): RunStats {
@@ -264,6 +266,7 @@ function statsOf(summary: Summary): RunStats {
 function backupReader(onRead?: (file: string) => void) {
   let summary: Summary | null = null;
   const errors: string[] = [];
+  const unreadable: string[] = [];
   return {
     onLine(line: string) {
       let message: Record<string, unknown>;
@@ -282,6 +285,7 @@ function backupReader(onRead?: (file: string) => void) {
       ) {
         onRead(message.item);
       }
+      if (message.message_type === "error" && typeof message.item === "string") unreadable.push(message.item);
       if (message.message_type === "error" && errors.length < 200) {
         const error = message.error as { message?: unknown } | string | undefined;
         const text = typeof error === "string" ? error : String(error?.message ?? "unknown error");
@@ -296,6 +300,7 @@ function backupReader(onRead?: (file: string) => void) {
           stats: statsOf(summary),
           incomplete: code === EXIT.incomplete,
           errors,
+          unreadable,
         };
       }
       if (code === EXIT.interrupted) throw new ResticError("The backup was stopped", code);
@@ -323,7 +328,9 @@ const backupArgs = (tag: string) => [
  * Backs up a source's local copy, an outline (sources/outline.ts): with
  * `parent`, restic takes each file whose size and time match the parent
  * snapshot from it, without reading the file. Inode and ctime do not count:
- * emptying a file changes both. `onRead` gets each file restic read.
+ * emptying a file changes both. Without a parent, every file holds its
+ * content and restic reads them all (it would otherwise pick a parent of its
+ * own). `onRead` gets each file restic read.
  */
 export async function backupOutlineDirectory(
   repository: Repository,
@@ -343,7 +350,7 @@ export async function backupOutlineDirectory(
       "--verbose",
       "--ignore-inode",
       "--ignore-ctime",
-      ...(options.parent ? ["--parent", options.parent] : []),
+      ...(options.parent ? ["--parent", options.parent] : ["--force"]),
       options.directory,
     ],
     { signal: options.signal, onLine: reader.onLine, collect: false },

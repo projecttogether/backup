@@ -185,9 +185,9 @@ the last part next time.
 
 restic reports every file it reads. Should it read a file the copy holds
 without content, the run removes that snapshot and fails, and the next run
-downloads the file again: a snapshot never holds an empty file in place of
-a real one. When the last snapshot is gone from the repository (or the
-target changed), the next run downloads everything again.
+downloads everything again: a snapshot never holds an empty file in place
+of a real one. The same happens when the last snapshot is gone from the
+repository or the target changed.
 
 Downloads are not encrypted on Backup's server while a run saves them; the
 snapshots in the bucket are.
