@@ -502,10 +502,20 @@ function childrenOf(blocks: NotionObject[], into: Children = { pages: [], databa
   return into;
 }
 
-/** The file's name in the page's `files/` folder: its key, then its own name, safe for any file system. */
+/**
+ * The file's name in the page's `files/` folder: its key, then its own name,
+ * safe for any file system. A long name is cut short before its ending
+ * (".mp4"), which the settings' file types to skip look at.
+ */
 export function fileName(file: Pick<HostedFile, "key" | "name">): string {
   let name = folderName(file.name) || "file";
   while (Buffer.byteLength(name) > 150) name = name.slice(0, -1);
+  const ending = /\.[\p{L}\p{N}]{1,20}$/u.exec(file.name.trim())?.[0];
+  if (ending && !name.endsWith(ending)) {
+    let stem = Array.from(name);
+    while (stem.length + ending.length > 100 || Buffer.byteLength(stem.join("") + ending) > 150) stem.pop();
+    name = `${stem.join("").trimEnd()}${ending}`;
+  }
   return `${file.key}-${name}`;
 }
 
