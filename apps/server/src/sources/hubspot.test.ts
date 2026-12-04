@@ -863,6 +863,44 @@ describe("the HubSpot export", () => {
     expect(sent).toEqual([0, 2000, 2100, 2200]);
   });
 
+  it("looks for a 429 right before it sends, also when its wait ends with the 429's answer", async () => {
+    // Request 1's 429 and the end of request 2's wait come at the same moment.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    let time = 0;
+    let opened = false;
+    const sent: number[] = [];
+    const fetchImpl = (async () => {
+      sent.push(time);
+      if (sent.length > 1) return new Response(JSON.stringify({ results: [] }));
+      await gate;
+      return new Response(JSON.stringify({ policyName: "TEN_SECONDLY_ROLLING" }), {
+        status: 429,
+        headers: { "retry-after": "2" },
+      });
+    }) as typeof fetch;
+    const client = new HubSpotClient("pat-eu1-token", new AbortController().signal, {
+      fetchImpl,
+      baseUrl: "https://api.hubapi.test",
+      minIntervalMs: 100,
+      now: () => time,
+      delay: async (ms) => {
+        if (opened) time += ms;
+        else await gate;
+      },
+    });
+    const work = Promise.all(
+      [1, 2].map((n) => client.json(`/crm/v3/pipelines/deals?n=${n}`, "read the pipelines")),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    time = 100;
+    opened = true;
+    open();
+    await work;
+    // Not at 100: the 429 came before request 2 was sent.
+    expect(sent[1]).toBeGreaterThanOrEqual(2100);
+  });
+
   it("reads the scopes of a refusal, and nothing else of it", () => {
     expect(
       missingScopes({

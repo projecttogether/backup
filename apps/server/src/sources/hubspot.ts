@@ -228,18 +228,16 @@ export class HubSpotClient {
 
   /**
    * Waits for the request's turn: requests start `minInterval` apart, and
-   * not before a 429's wait ended. A 429 that came while the request waited
-   * makes it wait again, right before it is sent.
+   * not before a 429's wait ended. Returns the end of the 429's wait it
+   * waited for.
    */
-  private async pace() {
-    for (;;) {
-      const cooldown = this.cooldownUntil;
-      const now = this.now();
-      const start = Math.max(now, this.nextStart, cooldown);
-      this.nextStart = start + this.minInterval;
-      if (start > now) await this.delay(start - now);
-      if (this.cooldownUntil === cooldown) return;
-    }
+  private async pace(): Promise<number> {
+    const cooldown = this.cooldownUntil;
+    const now = this.now();
+    const start = Math.max(now, this.nextStart, cooldown);
+    this.nextStart = start + this.minInterval;
+    if (start > now) await this.delay(start - now);
+    return cooldown;
   }
 
   private async send(file: string, init: RequestInit = {}): Promise<Response> {
@@ -249,7 +247,8 @@ export class HubSpotClient {
       let failure: unknown = null;
       await this.acquire();
       try {
-        await this.pace();
+        // A 429 that came while the request waited makes it wait again; looked for right before it is sent.
+        while ((await this.pace()) !== this.cooldownUntil);
         response = await this.fetchImpl(`${this.baseUrl}${file}`, {
           ...init,
           headers: {
