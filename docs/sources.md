@@ -214,10 +214,11 @@ branch or tag, new commits in a pull request. GitHub's merge refs of pull
 requests (`refs/pull/<n>/merge`), which GitHub computes again now and then,
 do not count and are not backed up. A changed repository is cloned whole (a
 mirror clone under `/data/outline/<source id>/git`, removed after the run)
-and bundled into the copy: a run needs free room on the data volume for
-about twice the largest repository (its clone plus its bundle). A
-repository whose size GitHub does not say, and a wiki, is downloaded in a
-part of its own ([below](#how-large-sources-fit)).
+and bundled into the copy. The bundles of a part stay on the data volume
+until its snapshot is saved, so a run needs free room for one part's
+bundles plus the clone being built: at least about twice the largest
+repository. A repository whose size GitHub does not say, and a wiki, is
+downloaded in a part of its own ([below](#how-large-sources-fit)).
 
 A repository that cannot be listed (deleted, renamed, or out of the
 token's reach) is named in the run's log, the run ends with a warning, and
