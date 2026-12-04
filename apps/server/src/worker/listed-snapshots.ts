@@ -51,14 +51,21 @@ export async function startListedSnapshots(db: DbOrTx, repositoryUrl: string): P
   await writeSetting(db, LISTED_SNAPSHOTS_KEY, fresh(repositoryUrl, new Date()));
 }
 
-/** Stores a complete listing (taken after the retention); `at`: when the listing started. */
+/** Writes the record, unless one of another repository is stored: the target moved meanwhile. */
+async function writeRecord(db: DbOrTx, record: ListedSnapshots): Promise<void> {
+  await updateSetting<ListedSnapshots | null>(db, LISTED_SNAPSHOTS_KEY, (current) =>
+    !current || current.repository === record.repository ? record : current,
+  );
+}
+
+/** Stores a complete listing (taken right before prune); `at`: when the listing started. */
 export async function recordListedSnapshots(
   db: DbOrTx,
   repositoryUrl: string,
   at: Date,
   listed: SnapshotInfo[],
 ): Promise<void> {
-  await writeSetting<ListedSnapshots>(db, LISTED_SNAPSHOTS_KEY, {
+  await writeRecord(db, {
     ...fresh(repositoryUrl, at),
     snapshots: listed
       .filter((snapshot) => !snapshot.tags.some((tag) => tag.startsWith("partial:")))
@@ -66,7 +73,7 @@ export async function recordListedSnapshots(
   });
 }
 
-/** Notes snapshots the upkeep forgot, right away: an upkeep cut short must not miss them later. */
+/** Notes the snapshots the upkeep is about to forget: an upkeep cut short must not miss them later. */
 export async function noteForgotten(db: DbOrTx, repositoryUrl: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await updateSetting<ListedSnapshots | null>(db, LISTED_SNAPSHOTS_KEY, (record) =>
@@ -85,9 +92,9 @@ export async function noteForgotten(db: DbOrTx, repositoryUrl: string, ids: stri
  */
 export async function compareListedSnapshots(
   db: DbOrTx,
-  options: { repositoryUrl: string; upkeepRunId: string; listed: SnapshotInfo[]; now?: Date },
+  options: { repositoryUrl: string; upkeepRunId: string; listed: SnapshotInfo[] },
 ): Promise<{ problem: string | null; warning: string | null }> {
-  const now = options.now ?? new Date();
+  const now = new Date();
   const stored = await readSetting<ListedSnapshots>(db, LISTED_SNAPSHOTS_KEY);
   let record: ListedSnapshots;
   if (stored?.repository === options.repositoryUrl) record = stored;
@@ -123,7 +130,7 @@ export async function compareListedSnapshots(
   const missingSince = Object.fromEntries(
     missing.map(([id]) => [id, record.missingSince[id] ?? now.toISOString()]),
   );
-  await writeSetting(db, LISTED_SNAPSHOTS_KEY, { ...record, missingSince });
+  await writeRecord(db, { ...record, missingSince });
   const cutoff = now.getTime() - MISSING_SNAPSHOT_WAIT_DAYS * 86_400_000;
   const waiting = missing.filter(([id]) => Date.parse(missingSince[id]!) >= cutoff);
   const overdue = missing.length - waiting.length;

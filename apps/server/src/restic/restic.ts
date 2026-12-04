@@ -575,16 +575,27 @@ export function dumpSnapshot(
   return { stream: child.stdout, done };
 }
 
-/** Applies a source's retention (restic forget), per tag; the newest snapshot always stays. Returns the IDs it forgot. */
+/**
+ * Applies a source's retention, per tag; the newest snapshot always stays.
+ * restic picks the snapshots in a dry run; `beforeForget` learns their IDs
+ * before they are forgotten. Returns the IDs.
+ */
 export async function forgetByPolicy(
   repository: Repository,
-  options: { tag: string; retention: Retention; signal?: AbortSignal },
+  options: {
+    tag: string;
+    retention: Retention;
+    signal?: AbortSignal;
+    beforeForget?: (ids: string[]) => Promise<void>;
+  },
 ): Promise<string[]> {
   const { retention } = options;
   const result = await runOrThrow(
     repository,
     [
       "forget",
+      "--dry-run",
+      "--no-lock",
       "--json",
       "--tag",
       options.tag,
@@ -602,14 +613,15 @@ export async function forgetByPolicy(
       String(retention.monthly),
       "--keep-yearly",
       String(retention.yearly),
-      "--retry-lock",
-      "30m",
     ],
     "Old snapshots could not be removed",
     { signal: options.signal },
   );
   const groups = JSON.parse(result.stdout.trim() || "[]") as { remove?: { id: string }[] | null }[];
-  return groups.flatMap((group) => (group.remove ?? []).map((snapshot) => snapshot.id));
+  const ids = groups.flatMap((group) => (group.remove ?? []).map((snapshot) => snapshot.id));
+  await options.beforeForget?.(ids);
+  await forgetSnapshots(repository, ids, options.signal);
+  return ids;
 }
 
 /** Forgets the given snapshots (a deleted source's); the next prune removes their data. */

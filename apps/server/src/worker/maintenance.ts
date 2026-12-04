@@ -115,9 +115,21 @@ export async function runMaintenance(
     }
   };
 
-  await log("Checking that the bucket lists every snapshot");
-  let hold = (await compare()).problem;
+  let hold: string | null = null;
   let pruneProblem: string | null = null;
+  /** Prunes while the listing holds every known snapshot; otherwise `hold` says why not. */
+  const guardedPrune = async () => {
+    pruneProblem = null;
+    const latest = await compare();
+    hold = latest.problem;
+    if (hold || !latest.listed) return;
+    await recordListedSnapshots(db, repository.url, latest.at, latest.listed);
+    await log("Removing data no snapshot uses (prune)");
+    pruneProblem = await pruneOrProblem(repository, signal);
+  };
+
+  await log("Checking that the bucket lists every snapshot");
+  hold = (await compare()).problem;
   if (!hold) {
     problems.push(...(await forgetDeletedSources(db, repository, signal)));
     signal.throwIfAborted();
@@ -128,12 +140,12 @@ export async function runMaintenance(
     await log(`Applying retention to ${all.length} source(s) and this app's own backups`);
     for (const source of [...all, { id: null, name: "this app", retention: DEFAULT_RETENTION }]) {
       try {
-        const forgotten = await forgetByPolicy(repository, {
+        await forgetByPolicy(repository, {
           tag: source.id ? sourceTag(source.id) : SELF_TAG,
           retention: retentionOf(source.retention),
           signal,
+          beforeForget: (ids) => noteForgotten(db, repository.url, ids),
         });
-        await noteForgotten(db, repository.url, forgotten);
       } catch (error) {
         problems.push(`Retention of ${source.name}: ${(error as Error).message}`);
       }
@@ -141,13 +153,7 @@ export async function runMaintenance(
     signal.throwIfAborted();
 
     // Again, right before prune: a snapshot may have dropped out of the listing meanwhile.
-    const after = await compare();
-    hold = after.problem;
-    if (!hold && after.listed) {
-      await recordListedSnapshots(db, repository.url, after.at, after.listed);
-      await log("Removing data no snapshot uses (prune)");
-      pruneProblem = await pruneOrProblem(repository, signal);
-    }
+    await guardedPrune();
   }
   if (hold) problems.push(hold);
   signal.throwIfAborted();
@@ -171,8 +177,8 @@ export async function runMaintenance(
       if (restored.length > 0) {
         warnings.push(`Put back ${restored.length} lost data file(s) from the bucket's earlier versions`);
         if (pruneProblem) {
-          await log("Removing data no snapshot uses (prune), again");
-          pruneProblem = await pruneOrProblem(repository, signal);
+          await log("Pruning again");
+          await guardedPrune();
         }
         await log("Checking the repository again");
         check = await checkRepository(repository, { readData: readData ?? undefined, signal });
