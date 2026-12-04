@@ -33,7 +33,7 @@ describe("the outline", () => {
     const parts = planParts(
       [item("c", 40), item("a", 60), item("b", 50), item("big", 500), item("d", null), item("e", 1, "{}")],
       100,
-      30,
+      { unknownSize: 30 },
     );
     expect(parts.map((part) => part.map((entry) => entry.path))).toEqual([
       ["a"],
@@ -42,5 +42,15 @@ describe("the outline", () => {
       ["c", "d", "e"],
     ]);
     expect(planParts([], 100)).toEqual([]);
+  });
+
+  it("keeps the listing's order in parts when the source asks to", () => {
+    const parts = planParts([item("b/1", 40), item("a/1", 40), item("b/2", 40), item("a/2", 40)], 100, {
+      keepOrder: true,
+    });
+    expect(parts.map((part) => part.map((entry) => entry.path))).toEqual([
+      ["b/1", "a/1"],
+      ["b/2", "a/2"],
+    ]);
   });
 });

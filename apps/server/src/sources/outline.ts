@@ -96,6 +96,12 @@ export type OutlineSource = {
   unknownSize?: number;
   /** Removes what `list` set aside for `fetch`; called once the backup ends, also when it failed. */
   close?(): Promise<void>;
+  /**
+   * Parts take the downloads in the listing's order, not sorted by path: a
+   * source that lists its items taking turns (Gmail's mailboxes) gets every
+   * part from all of them.
+   */
+  keepOrder?: boolean;
 };
 
 export type OutlineResult = {
@@ -305,12 +311,25 @@ async function sweep(
 const MAX_PART_ITEMS = 50_000;
 const DEFAULT_UNKNOWN_SIZE = 10_000_000;
 
-/** Splits the downloads into parts of about `bytes` each (a larger file is a part of its own). */
-export function planParts(items: OutlineItem[], bytes: number, unknownSize = DEFAULT_UNKNOWN_SIZE) {
+/**
+ * Splits the downloads into parts of about `bytes` each (a larger file is a
+ * part of its own), sorted by path unless the source keeps its order.
+ */
+export function planParts(
+  items: OutlineItem[],
+  bytes: number,
+  {
+    unknownSize = DEFAULT_UNKNOWN_SIZE,
+    keepOrder = false,
+  }: Pick<OutlineSource, "unknownSize" | "keepOrder"> = {},
+) {
   const parts: OutlineItem[][] = [];
   let current: OutlineItem[] = [];
   let size = 0;
-  for (const item of [...items].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+  const ordered = keepOrder
+    ? items
+    : [...items].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const item of ordered) {
     const itemSize =
       item.content !== undefined ? Buffer.byteLength(item.content) : (item.size ?? unknownSize);
     if (current.length > 0 && (size + itemSize > bytes || current.length >= MAX_PART_ITEMS)) {
@@ -535,7 +554,7 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
 
   const free = (await freeBytes(root)) ?? 0;
   const partBytes = options.partBytes ?? Math.max(1e9, Math.floor(free / 2));
-  const parts = planParts(downloads, partBytes, options.source.unknownSize);
+  const parts = planParts(downloads, partBytes, options.source);
   if (parts.length === 0) parts.push([]);
   if (parts.length > 1) {
     await log(`Downloading ${downloads.length} file(s) in ${parts.length} parts, a snapshot after each`);

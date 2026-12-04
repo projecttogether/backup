@@ -356,10 +356,12 @@ with a warning.
 Gmail limits how fast each user's mail can be read
 ([quota](https://developers.google.com/workspace/gmail/api/guides/quotas):
 6,000 units a minute per user, 60 per message downloaded). Backup
-downloads at most 90 messages a minute per mailbox, about 5,400 an hour: a
-first backup of a mailbox with 100,000 messages takes about 19 hours, and
-the mailboxes of a source mostly take their turns one after another. Later
-runs download only new messages.
+downloads the mailboxes of a source at the same time, each at most 90
+messages a minute, about 5,400 an hour: the largest mailbox sets how long a
+first backup takes, about 19 hours for 100,000 messages. Later runs
+download only new messages. The worker runs one backup at a time, so other
+sources wait during a long first backup; a run you cancel (**Cancel run**)
+goes on from its last part next time.
 
 **Privacy:** mail is personal data, also of the people who wrote it. Tell
 the users whose mail is backed up, and choose the retention with that in

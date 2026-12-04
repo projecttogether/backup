@@ -134,8 +134,9 @@ ends):
 1. **Plan:** listed files that are new, changed (another version) or not as
    the manifest says on disk are downloaded; files neither listed nor kept
    (`keep`: their listing failed) leave the copy.
-2. **Parts:** the downloads are split into parts of half the free space (at
-   least 1 GB, at most 50,000 files). A changed file's empty version is
+2. **Parts:** the downloads, sorted by path (or in the listing's order:
+   `keepOrder`), are split into parts of half the free space (at least
+   1 GB, at most 50,000 files). A changed file's empty version is
    removed first, so a file there after the download holds its new content;
    when a download fails, the empty version comes back and the snapshot
    keeps the earlier version.
@@ -240,15 +241,20 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   `labels.json` (sorted, its version is its hash). A message's ID is its
   version (messages never change); a list page that is not complete (no
   messages while its estimate is not 0, a message without a valid ID, a
-  bad `nextPageToken`) fails that mailbox's listing. Messages are
-  downloaded with `format=raw`, 4 at a time and at most 90 a minute per
-  user (Gmail's quota: 6,000 units a minute per user, 60 per download),
-  checked to be non-empty base64url, and saved with the time Gmail
-  received them. 5xx are retried; a rate limit (429, or 403 with a
-  rate-limit reason) makes every request of that user wait (`Retry-After`,
-  if given). A mailbox whose listing failed keeps its folder (also when
-  Google refuses the service account for that user); a refusal of the key,
-  or of every user, fails the run.
+  bad `nextPageToken`) fails that mailbox's listing. The listing takes
+  each mailbox's `labels.json` first, then the messages taking turns
+  between the mailboxes (the first of each, then the second, …), and the
+  outline keeps that order in its parts (`keepOrder`), so every part
+  downloads from all mailboxes at once. Messages are downloaded with
+  `format=raw`, at most 90 a minute per user (Gmail's quota: 6,000 units a
+  minute per user, 60 per download), 2 at a time per user and at most 8
+  answers in flight in all (a place is taken once the user's pace allows,
+  and held until the answer is read), checked to be non-empty base64url,
+  and saved with the time Gmail received them. 5xx are retried; a rate
+  limit (429, or 403 with a rate-limit reason) makes every request of that
+  user wait (`Retry-After`, if given). A mailbox whose listing failed keeps
+  its folder (also when Google refuses the service account for that user);
+  a refusal of the key, or of every user, fails the run.
 
 ## The target
 

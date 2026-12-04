@@ -22,8 +22,10 @@ import { parseServiceAccountKey, sourceSecret, type ServiceAccountKey, type Sour
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const API_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const PAGE_SIZE = 500;
-/** Downloads at a time: each answer is a message of up to about 35 MB as base64 in JSON. */
-const CONCURRENCY = 4;
+/** Downloads of one mailbox at a time: two keep its pace while one answer is slow. */
+const MAILBOX_DOWNLOADS = 2;
+/** Answers received at a time, of all mailboxes: each is a message of up to about 35 MB as base64 in JSON. */
+const DOWNLOADS_IN_FLIGHT = 8;
 /**
  * A mailbox's downloads start at least this far apart: 90 a minute. Gmail's
  * quota is 6,000 units a minute per user, and a download (messages.get,
@@ -153,20 +155,28 @@ function retryAfter(response: Response, now: number): number | null {
 const backoff = (attempt: number) => Math.min(60_000, 1000 * 2 ** (attempt - 1)) + Math.random() * 250;
 
 /**
- * Runs `work` for each item, `limit` at a time. After an error no new item
- * starts; the first error is thrown once the running ones are done.
+ * Runs `work` for each item, `limit` at a time; with `groupOf`, `limit` at a
+ * time of each group, all groups at once. After an error no new item starts;
+ * the first error is thrown once the running ones are done.
  */
 async function eachLimit<T>(
   items: readonly T[],
   limit: number,
   signal: AbortSignal | undefined,
   work: (item: T) => Promise<void>,
+  groupOf: (item: T) => string = () => "",
 ) {
-  let next = 0;
+  const groups = new Map<string, { items: T[]; next: number }>();
+  for (const item of items) {
+    const key = groupOf(item);
+    let group = groups.get(key);
+    if (!group) groups.set(key, (group = { items: [], next: 0 }));
+    group.items.push(item);
+  }
   const errors: unknown[] = [];
-  const worker = async () => {
-    while (errors.length === 0 && next < items.length) {
-      const item = items[next++]!;
+  const worker = async (group: { items: T[]; next: number }) => {
+    while (errors.length === 0 && group.next < group.items.length) {
+      const item = group.items[group.next++]!;
       try {
         signal?.throwIfAborted();
         await work(item);
@@ -175,11 +185,17 @@ async function eachLimit<T>(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  await Promise.all(
+    [...groups.values()].flatMap((group) =>
+      Array.from({ length: Math.min(limit, group.items.length) }, () => worker(group)),
+    ),
+  );
   if (errors.length > 0) throw errors[0];
 }
 
 type Token = { value: string; expiresAt: number };
+/** One try of a request: Gmail's answer, or what to try again after how long. */
+type Try = { response: Response } | { retry: "limit" | "error"; delay: number };
 type Label = { id: string; name: string; type: string };
 
 export type GmailClientOptions = {
@@ -193,12 +209,16 @@ export type GmailClientOptions = {
 /**
  * The Gmail API as each user: a token per user, retries on 429, 5xx and rate
  * limits. Per user, downloads keep a pace under Gmail's quota, and a rate
- * limit makes every request of that user wait.
+ * limit makes every request of that user wait. At most DOWNLOADS_IN_FLIGHT
+ * answers are received at a time.
  */
 export class GmailClient {
   private readonly tokens = new Map<string, Promise<Token>>();
   /** Per user: when the next download may start, and until when Gmail asked to wait. */
   private readonly paces = new Map<string, { next: number; until: number }>();
+  /** Downloads in flight, and those waiting for a place. */
+  private inFlight = 0;
+  private readonly waiting: (() => void)[] = [];
 
   constructor(
     private readonly key: ServiceAccountKey,
@@ -220,8 +240,23 @@ export class GmailClient {
     return pace;
   }
 
-  /** Waits while Gmail asked the user's requests to wait, and for a download its turn. */
-  private async turn(user: string, download: boolean) {
+  /** A place among the downloads in flight; its release hands it to the next waiting download. */
+  private async place(): Promise<() => void> {
+    if (this.inFlight < DOWNLOADS_IN_FLIGHT) this.inFlight += 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    return () => {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.inFlight -= 1;
+    };
+  }
+
+  /**
+   * Waits while Gmail asked the user's requests to wait. A download also
+   * waits for the user's pace and a place among the downloads in flight, and
+   * returns the place's release.
+   */
+  private async turn(user: string, download: boolean): Promise<(() => void) | undefined> {
     const pace = this.paceOf(user);
     for (;;) {
       const now = this.now();
@@ -229,18 +264,30 @@ export class GmailClient {
         await this.wait(pace.until - now);
         continue;
       }
-      if (!download) return;
-      const start = Math.max(now, pace.next);
+      if (!download) return undefined;
+      // Waiting for the pace takes no place: the other mailboxes' downloads go on.
+      if (pace.next > now) await this.wait(pace.next - now);
+      const release = await this.place();
+      // The turn is taken only with the place, so downloads keep the pace also when places are
+      // short; the user's other download may have taken this one meanwhile.
+      const start = Math.max(this.now(), pace.next);
       pace.next = start + RAW_INTERVAL_MS;
-      if (start > now) await this.wait(start - now);
-      if (pace.until <= this.now()) return;
+      try {
+        if (start > this.now()) await this.wait(start - this.now());
+      } catch (error) {
+        release();
+        throw error;
+      }
+      if (pace.until <= this.now()) return release;
+      release();
     }
   }
 
   /**
    * A request, tried again on network failures, 5xx and rate limits. With
    * `as`, a request of that user: a rate limit makes all of the user's
-   * requests wait, and a download keeps the user's pace.
+   * requests wait, and a download keeps the user's pace and holds its place
+   * until its answer is read.
    */
   private async send(
     url: string,
@@ -251,36 +298,54 @@ export class GmailClient {
     const { signal } = this.options;
     for (let attempt = 1; ; attempt += 1) {
       signal?.throwIfAborted();
-      if (as) await this.turn(as.user, as.download);
-      let response: Response;
+      const release = as ? await this.turn(as.user, as.download) : undefined;
+      let result: Try;
       try {
-        const timeout = AbortSignal.timeout(timeoutMs);
-        response = await (this.options.fetchImpl ?? fetch)(url, {
-          ...init,
-          redirect: "error",
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        if (attempt >= ATTEMPTS) throw new GmailError("Gmail is not reachable", null, "source");
-        await this.wait(backoff(attempt));
-        continue;
+        result = await this.request(url, init, timeoutMs, attempt, release !== undefined);
+      } finally {
+        release?.();
       }
-      const retry = attempt < ATTEMPTS ? await retryable(response) : null;
-      if (retry) {
-        await response.body?.cancel();
-        const delay = retryAfter(response, this.now()) ?? backoff(attempt);
-        if (retry === "limit" && as) {
-          // Shared: the user's other requests would only hit the limit again (and count against it).
-          const pace = this.paceOf(as.user);
-          pace.until = Math.max(pace.until, this.now() + delay);
-        } else {
-          await this.wait(delay);
-        }
-        continue;
+      if ("response" in result) return result.response;
+      if (result.retry === "limit" && as) {
+        // Shared: the user's other requests would only hit the limit again (and count against it).
+        const pace = this.paceOf(as.user);
+        pace.until = Math.max(pace.until, this.now() + result.delay);
+      } else {
+        await this.wait(result.delay);
       }
-      return response;
     }
+  }
+
+  /** One try; a download's answer is read in full. */
+  private async request(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    attempt: number,
+    download: boolean,
+  ): Promise<Try> {
+    const { signal } = this.options;
+    let response: Response;
+    try {
+      const timeout = AbortSignal.timeout(timeoutMs);
+      response = await (this.options.fetchImpl ?? fetch)(url, {
+        ...init,
+        redirect: "error",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (attempt >= ATTEMPTS) throw new GmailError("Gmail is not reachable", null, "source");
+      return { retry: "error", delay: backoff(attempt) };
+    }
+    const retry = attempt < ATTEMPTS ? await retryable(response) : null;
+    if (retry) {
+      await response.body?.cancel();
+      return { retry, delay: retryAfter(response, this.now()) ?? backoff(attempt) };
+    }
+    if (!download) return { response };
+    const { status, statusText, headers } = response;
+    return { response: new Response(await response.arrayBuffer(), { status, statusText, headers }) };
   }
 
   /** An access token as the user, kept until shortly before it expires; a refusal is kept too. */
@@ -568,35 +633,49 @@ export function gmailOutline(
   return {
     // Most messages are far smaller, but a part must have room for the large ones (up to 25 MB and more).
     unknownSize: 1_000_000,
+    keepOrder: true,
     async list() {
-      const items: OutlineItem[] = [];
       const errors: string[] = [];
+      const listed = new Map<string, Awaited<ReturnType<typeof listMailbox>>>();
       /** Mailboxes whose listing failed, with why. */
       const failed = new Map<string, string>();
-      let messages = 0;
       await eachLimit(users, USER_CONCURRENCY, signal, async (user) => {
-        let mailbox: Awaited<ReturnType<typeof listMailbox>>;
         try {
-          mailbox = await listMailbox(client, user, signal);
+          listed.set(user, await listMailbox(client, user, signal));
         } catch (error) {
           // A refusal of the key or the delegation concerns every mailbox: the run fails.
           signal.throwIfAborted();
           if (error instanceof GmailError && error.scope === "source") throw error;
           failed.set(user, messageOf(error, "the mailbox could not be listed"));
-          return;
         }
-        for (const id of mailbox.ids) {
-          items.push({ path: `${user}/messages/${id}.eml`, version: id, size: null, modTime: null });
-        }
-        items.push({
-          path: `${user}/labels.json`,
-          version: createHash("sha256").update(mailbox.labels).digest("hex"),
-          size: Buffer.byteLength(mailbox.labels),
-          modTime: null,
-          content: mailbox.labels,
-        });
-        messages += mailbox.ids.length;
       });
+      const mailboxes = users.flatMap((user) => {
+        const mailbox = listed.get(user);
+        return mailbox ? [{ user, ...mailbox }] : [];
+      });
+      // Each mailbox's labels first, then the messages taking turns between the mailboxes: every
+      // part of a first backup downloads from all of them at once, each at its own pace.
+      const items: OutlineItem[] = mailboxes.map(({ user, labels }) => ({
+        path: `${user}/labels.json`,
+        version: createHash("sha256").update(labels).digest("hex"),
+        size: Buffer.byteLength(labels),
+        modTime: null,
+        content: labels,
+      }));
+      let longest = 0;
+      let messages = 0;
+      for (const { ids } of mailboxes) {
+        longest = Math.max(longest, ids.length);
+        messages += ids.length;
+      }
+      for (let index = 0; index < longest; index += 1) {
+        for (const { user, ids } of mailboxes) {
+          const id = ids[index];
+          if (id !== undefined) {
+            items.push({ path: `${user}/messages/${id}.eml`, version: id, size: null, modTime: null });
+          }
+        }
+      }
       const reasons = users.filter((user) => failed.has(user)).map((user) => failed.get(user)!);
       if (users.length > 0 && reasons.length === users.length) {
         // Refused for every user: the delegation is missing.
@@ -622,10 +701,17 @@ export function gmailOutline(
     },
     async fetch(batch, root) {
       const failures: FetchFailure[] = [];
-      await eachLimit(batch, CONCURRENCY, signal, async (item) => {
-        const failure = await download(client, item, root, signal);
-        if (failure) failures.push(failure);
-      });
+      // The mailboxes at once, each at its own pace (the client keeps it and limits the answers in flight).
+      await eachLimit(
+        batch,
+        MAILBOX_DOWNLOADS,
+        signal,
+        async (item) => {
+          const failure = await download(client, item, root, signal);
+          if (failure) failures.push(failure);
+        },
+        (item) => item.path.split("/", 1)[0]!,
+      );
       return failures;
     },
   };

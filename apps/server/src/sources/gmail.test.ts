@@ -298,6 +298,33 @@ describe("Gmail", () => {
     ]);
   });
 
+  it("lists the messages taking turns between the mailboxes, each mailbox's labels first", async () => {
+    const boxes = mailboxes();
+    boxes[GRACE]!.messages = {
+      g1: Buffer.from("Subject: One\r\n\r\n"),
+      g2: Buffer.from("Subject: Two\r\n\r\n"),
+    };
+    const outline = outlineOf([ADA, GRACE], fakeGmail({ mailboxes: boxes }).fetchImpl);
+    const listing = await outline.list();
+    // In the order of the users, whichever mailbox's listing ends first.
+    expect(listing.items.map((item) => item.path)).toEqual([
+      `${ADA}/labels.json`,
+      `${GRACE}/labels.json`,
+      `${ADA}/messages/m1.eml`,
+      `${GRACE}/messages/g1.eml`,
+      `${ADA}/messages/m2.eml`,
+      `${GRACE}/messages/g2.eml`,
+      `${ADA}/messages/m3.eml`,
+      `${ADA}/messages/m4.eml`,
+      `${ADA}/messages/m5.eml`,
+    ]);
+    // The parts keep that order: each downloads from both mailboxes while both have messages.
+    const messages = listing.items.filter((item) => item.content === undefined);
+    expect(
+      planParts(messages, 2e6, outline).map((part) => part.map((item) => item.path.split("/")[0])),
+    ).toEqual([[ADA, GRACE], [ADA, GRACE], [ADA, ADA], [ADA]]);
+  });
+
   it("keeps the folder of a mailbox it could not list, and fails when it could list none", async () => {
     const refused = { error: "invalid_grant", error_description: "Invalid email or User ID" };
     const fake = fakeGmail({ mailboxes: mailboxes(), refuse: { [GRACE]: refused } });
@@ -431,6 +458,100 @@ describe("Gmail", () => {
       if (index > 0) expect(at - times[index - 1]!).toBeGreaterThanOrEqual(600);
   });
 
+  it("downloads the mailboxes at once, each at its own pace, also while one waits out a rate limit", async () => {
+    const clock = virtualClock();
+    const boxes = mailboxes();
+    boxes[GRACE]!.messages = Object.fromEntries(
+      ["g1", "g2", "g3", "g4"].map((id) => [id, Buffer.from(`Subject: ${id}\r\n\r\n`)]),
+    );
+    // Ada's first download meets a rate limit of 3 seconds.
+    const fake = fakeGmail({ mailboxes: boxes, throttle: ["m1"] });
+    const sent: { user: string; at: number; status: number }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await fake.fetchImpl(input, init);
+      if (String(input).includes("format=raw")) {
+        const user = new Headers(init?.headers).get("authorization")!.replace(/^Bearer token-/, "");
+        sent.push({ user, at: clock.now(), status: response.status });
+      }
+      return response;
+    }) as typeof fetch;
+    // In the order of their paths: one mailbox after the other.
+    const batch = [
+      ...["m1", "m2", "m3", "m4"].map((id) => messageItem(ADA, id)),
+      ...["g1", "g2", "g3", "g4"].map((id) => messageItem(GRACE, id)),
+    ];
+
+    expect(await outlineOf([ADA, GRACE], fetchImpl, clock).fetch(batch, root)).toEqual([]);
+    expect(await readdir(path.join(root, GRACE, "messages"))).toHaveLength(4);
+    expect(await readdir(path.join(root, ADA, "messages"))).toHaveLength(4);
+    const of = (user: string) => sent.filter((request) => request.user === user);
+    // Both start at once; Grace's mailbox goes on at its pace while Ada's waits out the limit.
+    expect(of(ADA).map((request) => request.status)).toEqual([429, 200, 200, 200, 200]);
+    expect(of(ADA)[0]!.at).toBe(0);
+    expect(
+      of(ADA)
+        .slice(1)
+        .every((request) => request.at >= 3000),
+    ).toBe(true);
+    expect(
+      of(GRACE)
+        .slice(0, 2)
+        .map((request) => request.at),
+    ).toEqual([0, 667]);
+    for (const user of [ADA, GRACE]) {
+      const times = of(user).map((request) => request.at);
+      for (const [index, at] of times.entries())
+        if (index > 0) expect(at - times[index - 1]!).toBeGreaterThanOrEqual(600);
+    }
+  });
+
+  it("receives at most 8 answers at a time, at most 2 of a mailbox", async () => {
+    const clock = virtualClock();
+    const users = Array.from({ length: 6 }, (_, index) => `user${index}@example.org`);
+    const boxes = Object.fromEntries(
+      users.map((user): [string, Mailbox] => [
+        user,
+        {
+          messages: Object.fromEntries(
+            ["m1", "m2", "m3"].map((id) => [id, Buffer.from(`Subject: ${id}\r\n\r\n`)]),
+          ),
+          labels: [],
+        },
+      ]),
+    );
+    const fake = fakeGmail({ mailboxes: boxes });
+    const running = new Map<string, number>();
+    let most = 0;
+    let mostOfOne = 0;
+    const starts = new Map<string, number[]>();
+    // Each answer takes a second.
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes("format=raw")) return fake.fetchImpl(input, init);
+      const user = new Headers(init?.headers).get("authorization")!.replace(/^Bearer token-/, "");
+      starts.set(user, [...(starts.get(user) ?? []), clock.now()]);
+      running.set(user, (running.get(user) ?? 0) + 1);
+      most = Math.max(
+        most,
+        [...running.values()].reduce((sum, count) => sum + count, 0),
+      );
+      mostOfOne = Math.max(mostOfOne, running.get(user)!);
+      await clock.wait(1000);
+      running.set(user, running.get(user)! - 1);
+      return fake.fetchImpl(input, init);
+    }) as typeof fetch;
+    const batch = users.flatMap((user) => ["m1", "m2", "m3"].map((id) => messageItem(user, id)));
+
+    expect(await outlineOf(users, fetchImpl, clock).fetch(batch, root)).toEqual([]);
+    expect(most).toBe(8);
+    expect(mostOfOne).toBe(2);
+    for (const user of users) {
+      const times = starts.get(user)!;
+      expect(times).toHaveLength(3);
+      for (const [index, at] of times.entries())
+        if (index > 0) expect(at - times[index - 1]!).toBeGreaterThanOrEqual(600);
+    }
+  });
+
   it("saves nothing of a download that is not a whole message in base64url", async () => {
     const answers = {
       m1: { id: "m1", raw: "" },
@@ -467,7 +588,7 @@ describe("Gmail", () => {
   it("plans parts with room for large messages: 1 MB each while their size is unknown", () => {
     const outline = outlineOf([ADA], fakeGmail({ mailboxes: mailboxes() }).fetchImpl);
     const items = Array.from({ length: 2500 }, (_, index) => messageItem(ADA, `m${index}`));
-    expect(planParts(items, 1e9, outline.unknownSize).map((part) => part.length)).toEqual([1000, 1000, 500]);
+    expect(planParts(items, 1e9, outline).map((part) => part.length)).toEqual([1000, 1000, 500]);
   });
 
   it("tests every mailbox and counts their messages", async () => {
