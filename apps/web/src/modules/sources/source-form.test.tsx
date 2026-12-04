@@ -5,6 +5,7 @@ import {
   appSource,
   driveSource,
   githubSource,
+  gmailSource,
   hubspotSource,
   IDS,
   personioSource,
@@ -17,6 +18,8 @@ import { EditSourcePage, NewSourcePage } from "./source-form-page";
 afterEach(() => vi.unstubAllGlobals());
 
 const TOKEN = "bkp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+/** A pasted key's private key, cut short. */
+const PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
 
 describe("source form", () => {
   it("offers the kinds first", async () => {
@@ -180,7 +183,7 @@ describe("source form", () => {
           type: "service_account",
           client_id: "998877665544",
           client_email: "sa@project.iam.gserviceaccount.com",
-          private_key: "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
+          private_key: PRIVATE_KEY,
         },
         null,
         2,
@@ -418,5 +421,75 @@ describe("source form", () => {
       secrets: {},
     });
     expect(await screen.findByText("Enter the access token")).toBeVisible();
+  });
+
+  it("asks for the Gmail mailboxes, each once, and a service account key with Gmail's scope", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      "POST /sources": { status: 201, body: { source: gmailSource(), token: null } },
+    });
+    const user = userEvent.setup();
+    const { router } = renderPage(<NewSourcePage kind="gmail" />);
+    await user.type(await screen.findByLabelText("Name"), "Mail");
+    expect(screen.getByText("https://www.googleapis.com/auth/gmail.readonly")).toBeVisible();
+    expect(screen.queryByText("https://www.googleapis.com/auth/drive.readonly")).not.toBeInTheDocument();
+    expect(screen.getByText(/Spam and trash are left out/)).toBeVisible();
+
+    // An address listed twice (in any case) is caught before sending, and named.
+    const mailboxes = screen.getByLabelText("Mailboxes");
+    await user.type(mailboxes, "ada@example.org{Enter}Ada@example.org");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByText("Ada@example.org: Listed twice")).toBeVisible();
+    expect(mailboxes).toHaveAttribute("aria-invalid", "true");
+    expect(requests(fetch, "POST /sources")).toHaveLength(0);
+
+    await user.clear(mailboxes);
+    await user.type(mailboxes, "ada@example.org{Enter}grace@example.org, alan@example.org");
+    await user.click(screen.getByLabelText("Service account key (JSON)"));
+    await user.paste(
+      JSON.stringify({
+        type: "service_account",
+        client_id: "998877665544",
+        client_email: "sa@project.iam.gserviceaccount.com",
+        private_key: PRIVATE_KEY,
+      }),
+    );
+    expect(screen.getByText("998877665544")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
+    const body = requests(fetch, "POST /sources")[0]!.body as Record<string, unknown>;
+    expect(body).toMatchObject({
+      kind: "gmail",
+      name: "Mail",
+      config: { users: ["ada@example.org", "grace@example.org", "alan@example.org"] },
+    });
+    expect(JSON.parse((body.secrets as { serviceAccountKey: string }).serviceAccountKey)).toMatchObject({
+      client_id: "998877665544",
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.gmail}`));
+  });
+
+  it("shows a Gmail source's mailboxes and keeps its stored key unless a new one is pasted", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.gmail}`]: { body: gmailSource() },
+      [`PUT /sources/${IDS.gmail}`]: { body: gmailSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.gmail} />);
+    expect(await screen.findByLabelText("Mailboxes")).toHaveValue("ada@example.org\ngrace@example.org");
+    expect(
+      screen.getByText(
+        "A key is stored (backups@project.iam.gserviceaccount.com). Paste a new key to replace it.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("112233445566778899")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.gmail}`)).toHaveLength(1));
+    expect(requests(fetch, `PUT /sources/${IDS.gmail}`)[0]!.body).toMatchObject({
+      kind: "gmail",
+      config: { users: ["ada@example.org", "grace@example.org"] },
+      secrets: {},
+    });
   });
 });

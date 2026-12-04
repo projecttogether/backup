@@ -315,9 +315,52 @@ lists and workflows.
 the audit log, and the retention decides how long deleted contacts stay in
 the backups.
 
+## Gmail
+
+For Google Workspace. A service account acts, with domain-wide delegation,
+as each of the listed users (up to 100 per source) with read-only access to
+their mail, through the Gmail API. Each run saves:
+
+| File                          | Content                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `<address>/messages/<id>.eml` | Each message as Gmail holds it, with its attachments, and the time Gmail received it  |
+| `<address>/labels.json`       | The user's labels (Inbox, Sent, Starred, their own labels, …), each with its messages |
+
+Spam and trash are left out. A message never changes, so each run downloads
+only the messages that are new since the last snapshot
+([below](#how-large-sources-fit)). A message deleted in Gmail is no longer
+in the next snapshot; earlier snapshots keep it.
+
+1. **Service account:** in the [Google Cloud console](https://console.cloud.google.com),
+   in a project of your organization, enable the Gmail API, create a service
+   account, and create a JSON key for it. The service account of a Google
+   Drive source can be used, with the Gmail API enabled in its project.
+2. **Domain-wide delegation:** in the
+   [Google Admin console](https://admin.google.com) under Security → Access
+   and data control → API controls → Manage domain-wide delegation, add the
+   service account's client ID with the scope
+   `https://www.googleapis.com/auth/gmail.readonly`. A client ID that has
+   the Drive scope already gets both scopes, separated by a comma.
+3. In Backup, add a source of the kind **Gmail**: the users' addresses (one
+   per line) and the JSON key.
+4. **Test** signs in as each user and counts their messages.
+
+A mailbox that cannot be listed (for example of a user who was deleted or
+has no Gmail) is named in the run's log, and the run ends with a warning;
+the snapshot keeps that mailbox as it was. When Google refuses the service
+account (no delegation, a missing scope, a deleted key), the run fails and
+saves nothing. Messages that cannot be downloaded are listed in the run's
+log, and the run ends with a warning. Gmail limits how fast each user's
+mail can be read: a first backup of large mailboxes takes hours.
+
+**Privacy:** mail is personal data, also of the people who wrote it. Tell
+the users whose mail is backed up, and choose the retention with that in
+mind. Only admins can see or download snapshots, and every download is in
+the audit log.
+
 ## How large sources fit
 
-Google Drive, S3 buckets, Personio, GitHub and HubSpot can hold far more than
+Google Drive, S3 buckets, Personio, GitHub, HubSpot and Gmail can hold far more than
 Backup's server has room for. Their local copy (`/data/staging/<source id>`) is an
 outline: every file of the last snapshot is there with its size and time,
 but empty (a sparse file that takes no room). Each run:
@@ -451,6 +494,20 @@ account's JSON key as a string. With `jq`:
   "schedule": { "type": "daily", "time": "00:30" },
   "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
   "secrets": { "accessToken": "<access token>" }
+}
+```
+
+**Gmail**: the users' addresses, and the service account's JSON key as a
+string (as for Google Drive).
+
+```json
+{
+  "kind": "gmail",
+  "name": "Mail",
+  "schedule": { "type": "daily", "time": "00:30" },
+  "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
+  "config": { "users": ["ada@example.org", "grace@example.org"] },
+  "secrets": { "serviceAccountKey": "<the JSON key, as a string>" }
 }
 ```
 

@@ -10,6 +10,7 @@ import { partialTag, repositoryUrl, sourceTag } from "../restic/restic";
 import { openRepository, readTarget } from "../target/target";
 import { queueForget } from "../worker/maintenance";
 import { testGithub } from "./github";
+import { testGmail } from "./gmail";
 import { testDrive } from "./google-drive";
 import { testHubSpot } from "./hubspot";
 import { removeOutline } from "./outline";
@@ -75,6 +76,7 @@ export async function startBackup(db: DbOrTx, id: string, actor: Actor) {
 export async function testSource(db: DbOrTx, id: string): Promise<SourceTest> {
   const row = await getSourceRow(db, id);
   if (row.kind === "google_drive") return testDrive(row);
+  if (row.kind === "gmail") return testGmail(row);
   if (row.kind === "personio") return testPersonio(row);
   if (row.kind === "s3_bucket") return testS3Bucket(row);
   if (row.kind === "github") return testGithub(row);

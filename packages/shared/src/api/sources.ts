@@ -24,10 +24,20 @@ import {
  *                 through a read-only token (git)
  *   hubspot       HubSpot's CRM: records with every property, their associations,
  *                 owners, pipelines and property definitions (a service key)
+ *   gmail         the mailboxes of Google Workspace users (messages and
+ *                 labels), through a service account with domain-wide delegation
  * Secrets (keys, client secrets) are write-only: the API answers with hints.
  */
 
-export const SOURCE_KINDS = ["app", "google_drive", "personio", "s3_bucket", "github", "hubspot"] as const;
+export const SOURCE_KINDS = [
+  "app",
+  "google_drive",
+  "personio",
+  "s3_bucket",
+  "github",
+  "hubspot",
+  "gmail",
+] as const;
 export const sourceKindSchema = z.enum(SOURCE_KINDS);
 export type SourceKind = z.infer<typeof sourceKindSchema>;
 
@@ -52,6 +62,21 @@ export const agentInfoSchema = z.object({
   tokenHint: z.string().nullable(),
 });
 export type AgentInfo = z.infer<typeof agentInfoSchema>;
+
+/* ---------- Google service accounts (Google Drive, Gmail) ---------- */
+
+export const serviceAccountSecretsInputSchema = z.object({
+  /** The service account's JSON key. */
+  serviceAccountKey: secretInput(20_000),
+});
+
+/** What the view shows of a stored service account key. */
+const serviceAccountViewShape = {
+  /** client_email of the stored key; null without a key. */
+  serviceAccountEmail: z.string().nullable(),
+  /** client_id of the stored key, for domain-wide delegation in the Admin console. */
+  serviceAccountClientId: z.string().nullable(),
+};
 
 /* ---------- Google Drive ---------- */
 
@@ -91,17 +116,39 @@ export const driveConfigSchema = z.object({
 });
 export type DriveConfig = z.infer<typeof driveConfigSchema>;
 
-export const driveSecretsInputSchema = z.object({
-  /** The service account's JSON key. */
-  serviceAccountKey: secretInput(20_000),
-});
+export const driveConfigViewSchema = driveConfigSchema.extend(serviceAccountViewShape);
 
-export const driveConfigViewSchema = driveConfigSchema.extend({
-  /** client_email of the stored key; null without a key. */
-  serviceAccountEmail: z.string().nullable(),
-  /** client_id of the stored key, for domain-wide delegation in the Admin console. */
-  serviceAccountClientId: z.string().nullable(),
+/* ---------- Gmail ---------- */
+
+/** The scope the service account needs for Gmail (domain-wide delegation): read-only. */
+export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+
+/** Mailboxes per Gmail source, at most. */
+export const GMAIL_MAX_USERS = 100;
+
+const workspaceAddress = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.email("Enter the email address of a Workspace user"));
+
+export const gmailConfigSchema = z.object({
+  /** The Workspace users whose mailboxes are backed up: lowercase, each once. */
+  users: z
+    .array(workspaceAddress)
+    .min(1, "Add at least one address")
+    .max(GMAIL_MAX_USERS, `At most ${GMAIL_MAX_USERS} addresses`)
+    .check((ctx) => {
+      ctx.value.forEach((user, index) => {
+        if (ctx.value.indexOf(user) !== index) {
+          ctx.issues.push({ code: "custom", message: "Listed twice", input: user, path: [index] });
+        }
+      });
+    }),
 });
+export type GmailConfig = z.output<typeof gmailConfigSchema>;
+
+export const gmailConfigViewSchema = gmailConfigSchema.extend(serviceAccountViewShape);
 
 /* ---------- Personio ---------- */
 
@@ -261,6 +308,7 @@ export const sourceSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ ...sourceBase, kind: z.literal("github"), config: githubConfigViewSchema, agent: z.null() }),
   z.object({ ...sourceBase, kind: z.literal("hubspot"), config: hubspotConfigViewSchema, agent: z.null() }),
+  z.object({ ...sourceBase, kind: z.literal("gmail"), config: gmailConfigViewSchema, agent: z.null() }),
 ]);
 export type Source = z.infer<typeof sourceSchema>;
 
@@ -281,7 +329,7 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
     ...inputBase,
     kind: z.literal("google_drive"),
     config: driveConfigSchema,
-    secrets: driveSecretsInputSchema.default({}),
+    secrets: serviceAccountSecretsInputSchema.default({}),
   }),
   z.object({
     ...inputBase,
@@ -307,6 +355,12 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
     config: hubspotConfigSchema.default({}),
     secrets: hubspotSecretsInputSchema.default({}),
   }),
+  z.object({
+    ...inputBase,
+    kind: z.literal("gmail"),
+    config: gmailConfigSchema,
+    secrets: serviceAccountSecretsInputSchema.default({}),
+  }),
 ]);
 export type SourceInput = z.input<typeof sourceInputSchema>;
 export type ParsedSourceInput = z.output<typeof sourceInputSchema>;
@@ -327,7 +381,7 @@ export const sourceTestSchema = z.object({
   items: z.number().nullable(),
   /** Their size in bytes, when known. */
   bytes: z.number().nullable(),
-  /** Free space in the data volume for downloads (Google Drive, S3 bucket, GitHub), in bytes. */
+  /** Free space in the data volume for downloads (Google Drive, S3 bucket, GitHub, Gmail), in bytes. */
   freeBytes: z.number().nullable(),
 });
 export type SourceTest = z.infer<typeof sourceTestSchema>;
@@ -350,4 +404,5 @@ export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
   s3_bucket: "S3 bucket",
   github: "GitHub",
   hubspot: "HubSpot",
+  gmail: "Gmail",
 };

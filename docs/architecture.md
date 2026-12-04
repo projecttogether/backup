@@ -8,10 +8,11 @@ app server(s)                                   Backup
 │ backup agent (agent/) ───┼── HTTPS (out) ────►│        restic backup ────┼──► S3 bucket
 └──────────────────────────┘                    │ worker: schedules        │    (restic repository:
 Google Drive ◄── rclone (read-only) ────────────┤  Drive, S3, Personio,    │     encrypted, deduplicated,
-S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, self,  │     Object Lock)
-Personio API ◄── fetch (read-only) ─────────────┤  upkeep, alerts          │
+S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, Gmail, │     Object Lock)
+Personio API ◄── fetch (read-only) ─────────────┤  self, upkeep, alerts    │
 GitHub ◄──────── git (read-only) ───────────────┤                          │
 HubSpot API ◄─── fetch (read-only) ─────────────┤                          │
+Gmail API ◄───── fetch (read-only) ─────────────┤                          │
                                                 └─ PostgreSQL ─────────────┘
 ```
 
@@ -48,7 +49,7 @@ summary.
   comes from its schedule (a cron expression in `TZ`). The daily upkeep
   queues `self` and `maintenance`.
 - **Executing** (worker, one at a time): Google Drive, S3 bucket,
-  Personio, GitHub and HubSpot backups, `self`, and the upkeep. The upkeep starts only while no
+  Personio, GitHub, HubSpot and Gmail backups, `self`, and the upkeep. The upkeep starts only while no
   backup runs.
 - **App sources** wait for their agent. A queued run nobody picks up within
   2 hours fails.
@@ -119,7 +120,7 @@ backup.tar` and keeps an upload session in memory.
    that the agent could not produce the stream. No part or progress for 60
    minutes ends the upload.
 
-## Google Drive, S3 buckets, Personio, GitHub and HubSpot
+## Google Drive, S3 buckets, Personio, GitHub, HubSpot and Gmail
 
 Each is backed up through an outline (`sources/outline.ts`): the copy in
 `DATA_DIR/staging/<source id>` holds every file of the last snapshot with
@@ -230,6 +231,18 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   the associations of one batch, handed on as soon as the records before
   them are complete. An
   object HubSpot refuses (403) is an error line, and its folders are kept.
+- **Gmail:** `sources/gmail.ts`, the Gmail API with a token per user: the
+  OAuth 2.0 JWT bearer grant, an assertion signed (RS256, `node:crypto`)
+  with the service account's key, `sub` the user and the scope
+  `gmail.readonly`; a token is kept until 5 minutes before it expires. Per
+  user, `messages.list` (500 a page, without spam and trash) lists the
+  messages, and `labels.list` with `messages.list` per label gives
+  `labels.json` (sorted, its version is its hash). A message's ID is its
+  version (messages never change); messages are downloaded with
+  `format=raw`, 8 at a time, and saved with the time Gmail received them.
+  429, 5xx and Gmail's rate limits are retried (after `Retry-After`, if
+  given). A mailbox whose listing failed keeps its folder; a refusal of
+  the key or the delegation fails the run.
 
 ## The target
 

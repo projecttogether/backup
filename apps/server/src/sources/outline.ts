@@ -29,7 +29,7 @@ import {
 } from "../restic/restic";
 
 /*
- * The local copy of a Google Drive, S3 bucket or Personio source is an
+ * The local copy of a Google Drive, S3 bucket, Personio or Gmail source is an
  * outline: every file of its last snapshot is there with its size and time,
  * but without its content (an empty, sparse file). Each run:
  *

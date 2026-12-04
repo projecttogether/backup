@@ -25,6 +25,7 @@ export const messages = defineMessages({
     kindGithub: "GitHub repositories with every branch and tag, and their wikis, through a read-only token.",
     kindHubSpot:
       "Contacts, companies, deals, tickets and activities with every property, through a HubSpot service key.",
+    kindGmail: "The mailboxes of Google Workspace users, with their labels, through a service account.",
     chooseTitle: "Add source",
     chooseDescription: "Choose what to back up.",
     // Back up now
@@ -124,6 +125,13 @@ export const messages = defineMessages({
       "In the Google Admin console (Security → Access and data control → API controls → Domain-wide delegation), add the key's client ID with this scope:",
     clientId: "Client ID",
     clientIdUnknown: "The client ID shows here once a key is pasted.",
+    // Gmail
+    gmailTitle: "Gmail",
+    gmailHelp:
+      "Each message is saved as an .eml file, and each mailbox's labels in labels.json. Spam and trash are left out.",
+    mailboxes: "Mailboxes",
+    mailboxesHint: "The Workspace users whose mail to back up: one address per line, up to 100.",
+    addressError: "{address}: {message}",
     // Personio
     personioTitle: "Personio",
     personioHelp:

@@ -1,0 +1,556 @@
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
+import { mkdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { GMAIL_SCOPE, type GmailConfig, type SourceTest } from "@backup/shared/api/sources";
+import { freeBytes, stagingDir, type FetchFailure, type OutlineItem, type OutlineSource } from "./outline";
+import { parseServiceAccountKey, sourceSecret, type ServiceAccountKey, type SourceRow } from "./service";
+
+/*
+ * Gmail: the mailboxes of Workspace users, through the Gmail API. A service
+ * account with domain-wide delegation (scope gmail.readonly) signs in as
+ * each user (OAuth 2.0 JWT bearer grant, RS256). Each message is saved as
+ * Gmail hands it out (format=raw) as an .eml file; a message never changes,
+ * so its ID is its version, and the backup (outline.ts) downloads only new
+ * messages. Spam and trash are left out.
+ *
+ * Layout of the copy:
+ *   <user>/labels.json          the user's labels, each with its messages' IDs
+ *   <user>/messages/<id>.eml    each message, with the time Gmail received it
+ */
+
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const API_URL = "https://gmail.googleapis.com/gmail/v1/users/me";
+const PAGE_SIZE = 500;
+/** Downloads at a time: Gmail lets each user fetch about 50 messages a second. */
+const CONCURRENCY = 8;
+/** Mailboxes listed or tested at a time. */
+const USER_CONCURRENCY = 4;
+/** Tries of a request that Gmail answered with 429, 5xx or a rate limit. */
+const ATTEMPTS = 6;
+/** A token is used until this long before it expires. */
+const TOKEN_MARGIN_MS = 5 * 60_000;
+const TIMEOUT_MS = 120_000;
+/** A message can be 25 MB and more, a third more as base64. */
+const RAW_TIMEOUT_MS = 300_000;
+/** Labels left out of labels.json: spam and trash are not backed up; chats and categories only sort. */
+const SKIPPED_LABELS = /^(SPAM|TRASH|CHAT|CATEGORY_.+)$/;
+const MESSAGE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const MESSAGE_PATH = /^([^/]+)\/messages\/([A-Za-z0-9_-]{1,100})\.eml$/;
+
+const DELEGATION_MISSING = `Google refused the service account: allow its client ID the scope ${GMAIL_SCOPE} under domain-wide delegation`;
+const KEY_REFUSED = "Google refused the service account key: it was deleted or is not valid";
+const NOT_A_KEY = "The stored key is not a service account key";
+
+/**
+ * A refusal or failure, in plain words (never Google's own text). `scope`
+ * "source": it concerns every mailbox (the key, the delegation, the
+ * network); "user": one mailbox.
+ */
+export class GmailError extends Error {
+  override name = "GmailError";
+  constructor(
+    message: string,
+    readonly status: number | null = null,
+    readonly scope: "source" | "user" = "user",
+  ) {
+    super(message);
+  }
+}
+
+const messageOf = (error: unknown, fallback: string) =>
+  error instanceof GmailError ? error.message : fallback;
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** The signed assertion of the JWT bearer grant (RFC 7523): the service account, acting as `user`. */
+export function serviceAccountAssertion(
+  key: ServiceAccountKey,
+  user: string,
+  scope: string,
+  now = Date.now(),
+): string {
+  const iat = Math.floor(now / 1000);
+  const header = { alg: "RS256", typ: "JWT", ...(key.private_key_id ? { kid: key.private_key_id } : {}) };
+  const claims = { iss: key.client_email, sub: user, scope, aud: TOKEN_URL, iat, exp: iat + 3600 };
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const input = `${encode(header)}.${encode(claims)}`;
+  const signature = sign("sha256", Buffer.from(input), createPrivateKey(key.private_key));
+  return `${input}.${signature.toString("base64url")}`;
+}
+
+/** Google's answer to a refused sign-in, by its error code; its description is only matched. */
+function tokenError(status: number, body: { error?: unknown; error_description?: unknown } | null) {
+  const code = typeof body?.error === "string" ? body.error : "";
+  const description = typeof body?.error_description === "string" ? body.error_description : "";
+  if (code === "unauthorized_client" || code === "access_denied" || code === "invalid_scope") {
+    return new GmailError(DELEGATION_MISSING, status, "source");
+  }
+  if (code === "invalid_client") return new GmailError(KEY_REFUSED, status, "source");
+  if (code === "invalid_grant") {
+    if (/signature/i.test(description)) return new GmailError(KEY_REFUSED, status, "source");
+    if (/\b(iat|exp)\b|timeframe/i.test(description)) {
+      return new GmailError("Google refused the sign-in: check the server's clock", status, "source");
+    }
+    if (/email|user/i.test(description)) return new GmailError("Not a user of the Workspace", status);
+  }
+  const named = /^[a-z_]{1,40}$/.test(code) ? ` (${code})` : "";
+  return new GmailError(`Google's sign-in answered HTTP ${status}${named}`, status);
+}
+
+/** A refused API request, in plain words. */
+async function apiError(response: Response, what: string): Promise<GmailError> {
+  const text = await response.text().catch(() => "");
+  const { status } = response;
+  if (status === 403 && /SERVICE_DISABLED|accessNotConfigured/.test(text)) {
+    return new GmailError(
+      "Enable the Gmail API in the service account's Google Cloud project",
+      status,
+      "source",
+    );
+  }
+  if (status === 403 && /insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT/.test(text)) {
+    return new GmailError(DELEGATION_MISSING, status, "source");
+  }
+  if (status === 400 && /failedPrecondition|FAILED_PRECONDITION/.test(text)) {
+    return new GmailError("Gmail is not enabled for this user", status);
+  }
+  return new GmailError(`Gmail answered HTTP ${status} to ${what}`, status);
+}
+
+/** Gmail's rate limits come as 429, and some as 403 with a reason. */
+async function isRetryable(response: Response) {
+  if (response.status === 429 || response.status >= 500) return true;
+  if (response.status !== 403) return false;
+  const text = await response
+    .clone()
+    .text()
+    .catch(() => "");
+  return /rateLimitExceeded|userRateLimitExceeded|RATE_LIMIT_EXCEEDED/.test(text);
+}
+
+/** Retry-After in milliseconds (seconds or a date), at most 2 minutes; null without one. */
+function retryAfter(response: Response, now: number): number | null {
+  const header = response.headers.get("retry-after");
+  if (!header) return null;
+  const seconds = Number(header);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - now;
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), 120_000) : null;
+}
+
+const backoff = (attempt: number) => Math.min(60_000, 1000 * 2 ** (attempt - 1)) + Math.random() * 250;
+
+/**
+ * Runs `work` for each item, `limit` at a time. After an error no new item
+ * starts; the first error is thrown once the running ones are done.
+ */
+async function eachLimit<T>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal | undefined,
+  work: (item: T) => Promise<void>,
+) {
+  let next = 0;
+  const errors: unknown[] = [];
+  const worker = async () => {
+    while (errors.length === 0 && next < items.length) {
+      const item = items[next++]!;
+      try {
+        signal?.throwIfAborted();
+        await work(item);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (errors.length > 0) throw errors[0];
+}
+
+type Token = { value: string; expiresAt: number };
+type Label = { id: string; name: string; type: string };
+
+export type GmailClientOptions = {
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  /** Waits before a request is tried again (tests pass one that does not wait). */
+  wait?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
+/** The Gmail API as each user: a token per user, retries on 429, 5xx and rate limits. */
+export class GmailClient {
+  private readonly tokens = new Map<string, Promise<Token>>();
+
+  constructor(
+    private readonly key: ServiceAccountKey,
+    private readonly options: GmailClientOptions = {},
+  ) {}
+
+  private now() {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private async wait(ms: number) {
+    if (this.options.wait) await this.options.wait(ms);
+    else await sleep(ms, undefined, { signal: this.options.signal });
+  }
+
+  private async send(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+    const { signal } = this.options;
+    for (let attempt = 1; ; attempt += 1) {
+      signal?.throwIfAborted();
+      let response: Response;
+      try {
+        const timeout = AbortSignal.timeout(timeoutMs);
+        response = await (this.options.fetchImpl ?? fetch)(url, {
+          ...init,
+          redirect: "error",
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (attempt >= ATTEMPTS) throw new GmailError("Gmail is not reachable", null, "source");
+        await this.wait(backoff(attempt));
+        continue;
+      }
+      if (attempt < ATTEMPTS && (await isRetryable(response))) {
+        await response.body?.cancel();
+        await this.wait(retryAfter(response, this.now()) ?? backoff(attempt));
+        continue;
+      }
+      return response;
+    }
+  }
+
+  /** An access token as the user, kept until shortly before it expires; a refusal is kept too. */
+  async token(user: string): Promise<string> {
+    const cached = this.tokens.get(user);
+    if (cached) {
+      const token = await cached;
+      if (token.expiresAt > this.now()) return token.value;
+      if (this.tokens.get(user) === cached) this.tokens.delete(user);
+      return this.token(user);
+    }
+    const request = this.requestToken(user);
+    this.tokens.set(user, request);
+    request.catch((error: unknown) => {
+      // A refusal stays (the user is not there); a network failure, 429 or 5xx is tried again.
+      const status = error instanceof GmailError ? (error.status ?? 0) : 0;
+      const refused = status >= 400 && status < 500 && status !== 429;
+      if (!refused && this.tokens.get(user) === request) this.tokens.delete(user);
+    });
+    return (await request).value;
+  }
+
+  private async requestToken(user: string): Promise<Token> {
+    let assertion: string;
+    try {
+      assertion = serviceAccountAssertion(this.key, user, GMAIL_SCOPE, this.now());
+    } catch {
+      throw new GmailError(NOT_A_KEY, null, "source");
+    }
+    const response = await this.send(
+      TOKEN_URL,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+      },
+      TIMEOUT_MS,
+    );
+    const body = (await response.json().catch(() => null)) as {
+      access_token?: unknown;
+      expires_in?: unknown;
+      error?: unknown;
+      error_description?: unknown;
+    } | null;
+    if (response.ok && typeof body?.access_token === "string") {
+      const seconds = typeof body.expires_in === "number" ? body.expires_in : 3600;
+      return { value: body.access_token, expiresAt: this.now() + seconds * 1000 - TOKEN_MARGIN_MS };
+    }
+    throw tokenError(response.status, body);
+  }
+
+  /** GET in the user's mailbox; a token Gmail no longer takes is replaced once. */
+  async get(user: string, pathAndQuery: string, timeoutMs = TIMEOUT_MS): Promise<Response> {
+    for (let attempt = 0; ; attempt += 1) {
+      const token = await this.token(user);
+      const response = await this.send(
+        `${API_URL}${pathAndQuery}`,
+        { headers: { authorization: `Bearer ${token}`, accept: "application/json" } },
+        timeoutMs,
+      );
+      if (response.status !== 401 || attempt > 0) return response;
+      await response.body?.cancel();
+      this.tokens.delete(user);
+    }
+  }
+
+  private async json(user: string, pathAndQuery: string, what: string): Promise<Record<string, unknown>> {
+    const response = await this.get(user, pathAndQuery);
+    if (!response.ok) throw await apiError(response, what);
+    const body: unknown = await response.json().catch(() => null);
+    if (!body || typeof body !== "object") throw new GmailError(`Gmail sent an unexpected answer to ${what}`);
+    return body as Record<string, unknown>;
+  }
+
+  /** The IDs of the user's messages without spam and trash (with the label, if given), all pages. */
+  async messageIds(user: string, labelId?: string): Promise<string[]> {
+    const what = "list messages";
+    const ids = new Set<string>();
+    let pageToken: string | null = null;
+    for (let page = 0; page < 100_000; page += 1) {
+      const query = new URLSearchParams({ maxResults: String(PAGE_SIZE), includeSpamTrash: "false" });
+      if (labelId) query.set("labelIds", labelId);
+      if (pageToken) query.set("pageToken", pageToken);
+      const body = await this.json(user, `/messages?${query}`, what);
+      // Gmail leaves out `messages` when there are none; an answer without its count is not a list.
+      if (
+        !Array.isArray(body.messages) &&
+        (body.messages !== undefined || typeof body.resultSizeEstimate !== "number")
+      ) {
+        throw new GmailError(`Gmail sent an unexpected answer to ${what}`);
+      }
+      for (const message of (body.messages ?? []) as { id?: unknown }[]) {
+        if (typeof message?.id === "string") ids.add(message.id);
+      }
+      if (typeof body.nextPageToken !== "string" || body.nextPageToken === "") return [...ids];
+      pageToken = body.nextPageToken;
+    }
+    throw new GmailError("Gmail's list of messages did not end");
+  }
+
+  async labels(user: string): Promise<Label[]> {
+    const body = await this.json(user, "/labels", "list labels");
+    if (!Array.isArray(body.labels)) throw new GmailError("Gmail sent an unexpected answer to list labels");
+    return (body.labels as Record<string, unknown>[])
+      .filter((label) => typeof label?.id === "string")
+      .map((label) => ({
+        id: String(label.id),
+        name: typeof label.name === "string" ? label.name : String(label.id),
+        type: typeof label.type === "string" ? label.type : "user",
+      }));
+  }
+
+  /** The number of messages in the user's mailbox. */
+  async messagesTotal(user: string): Promise<number> {
+    const body = await this.json(user, "/profile", "read the mailbox");
+    if (typeof body.messagesTotal !== "number") {
+      throw new GmailError("Gmail sent an unexpected answer to read the mailbox");
+    }
+    return body.messagesTotal;
+  }
+}
+
+/** labels.json: each label with its messages' IDs, sorted, so that it changes only with the labels. */
+export function labelsFile(labels: (Label & { messageIds: string[] })[]): string {
+  const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return JSON.stringify(
+    {
+      labels: [...labels]
+        .sort((a, b) => order(a.id, b.id))
+        .map(({ id, name, type, messageIds }) => ({
+          id,
+          name,
+          type,
+          messageIds: [...new Set(messageIds)].sort(order),
+        })),
+    },
+    null,
+    2,
+  );
+}
+
+/** A user's messages and labels. */
+async function listMailbox(client: GmailClient, user: string, signal: AbortSignal) {
+  const ids = await client.messageIds(user);
+  const labels: (Label & { messageIds: string[] })[] = [];
+  for (const label of await client.labels(user)) {
+    signal.throwIfAborted();
+    if (SKIPPED_LABELS.test(label.id)) continue;
+    labels.push({ ...label, messageIds: await client.messageIds(user, label.id) });
+  }
+  return { ids, labels: labelsFile(labels) };
+}
+
+/** Downloads one message to `root`/path (a temporary name first); a failure for this message, or null. */
+async function download(
+  client: GmailClient,
+  item: OutlineItem,
+  root: string,
+  signal: AbortSignal,
+): Promise<FetchFailure | null> {
+  const match = MESSAGE_PATH.exec(item.path);
+  if (!match) return { path: item.path, message: "not a message of the listing" };
+  const user = match[1]!;
+  const id = match[2]!;
+  const failed = (error: unknown, fallback: string) => {
+    if (signal.aborted || (error instanceof GmailError && error.scope === "source")) throw error;
+    return { path: item.path, message: messageOf(error, fallback) };
+  };
+  let body: { raw?: unknown; internalDate?: unknown } | null;
+  try {
+    const response = await client.get(user, `/messages/${id}?format=raw`, RAW_TIMEOUT_MS);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return { path: item.path, message: "no longer in the mailbox" };
+    }
+    if (!response.ok) return failed(await apiError(response, "download the message"), "not downloaded");
+    body = (await response.json()) as typeof body;
+  } catch (error) {
+    return failed(error, "the download broke off");
+  }
+  if (typeof body?.raw !== "string") return { path: item.path, message: "Gmail sent an unexpected answer" };
+  const target = path.join(root, item.path);
+  const temporary = `${target}.${randomBytes(4).toString("hex")}.download`;
+  await mkdir(path.dirname(target), { recursive: true });
+  try {
+    await writeFile(temporary, Buffer.from(body.raw, "base64url"));
+    const received = Number(body.internalDate);
+    if (Number.isSafeInteger(received) && received > 0) {
+      await utimes(temporary, new Date(received), new Date(received));
+    }
+    await rename(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    if (signal.aborted) throw error;
+    return { path: item.path, message: "the message could not be saved" };
+  }
+  return null;
+}
+
+function clientOf(source: SourceRow, options: GmailClientOptions) {
+  const key = parseServiceAccountKey(sourceSecret(source, "serviceAccountKey"));
+  if (!key) throw new GmailError(NOT_A_KEY, null, "source");
+  return new GmailClient(key, options);
+}
+
+/** Can the service account read every mailbox, and how many messages are there? */
+export async function testGmail(
+  source: SourceRow,
+  options: Omit<GmailClientOptions, "signal"> = {},
+): Promise<SourceTest> {
+  const failed = (message: string): SourceTest => ({
+    ok: false,
+    message,
+    items: null,
+    bytes: null,
+    freeBytes: null,
+  });
+  const { users } = source.config as GmailConfig;
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  let total = 0;
+  const problems = new Map<string, string>();
+  try {
+    const client = clientOf(source, { ...options, signal });
+    await eachLimit(users, USER_CONCURRENCY, signal, async (user) => {
+      try {
+        const count = await client.messagesTotal(user);
+        total += count;
+      } catch (error) {
+        if (signal.aborted || (error instanceof GmailError && error.scope === "source")) throw error;
+        problems.set(user, messageOf(error, "the mailbox could not be read"));
+      }
+    });
+  } catch (error) {
+    return failed(
+      signal.aborted
+        ? "Gmail did not answer within 2 minutes"
+        : messageOf(error, "Gmail could not be reached"),
+    );
+  }
+  if (problems.size > 0) {
+    const [user, problem] = users
+      .filter((item) => problems.has(item))
+      .map((item) => [item, problems.get(item)!])[0]!;
+    const more =
+      problems.size > 1 ? ` (and ${plural(problems.size - 1, "other mailbox", "other mailboxes")})` : "";
+    return failed(`${user}: ${problem}${more}`);
+  }
+  return {
+    ok: true,
+    message: `Gmail answers for ${plural(users.length, "mailbox", "mailboxes")}. Spam and trash are not backed up.`,
+    items: total,
+    bytes: null,
+    freeBytes: await freeBytes(stagingDir(source.id)),
+  };
+}
+
+/**
+ * The source for the backup: lists every mailbox (its messages and labels)
+ * and downloads the messages it is given. A mailbox whose listing failed
+ * keeps its folder as it is; throws when no mailbox could be listed.
+ */
+export function gmailOutline(
+  source: SourceRow,
+  options: { signal: AbortSignal; log: (line: string) => Promise<void> } & Omit<GmailClientOptions, "signal">,
+): OutlineSource {
+  const { users } = source.config as GmailConfig;
+  const { signal, log, ...clientOptions } = options;
+  const client = clientOf(source, { ...clientOptions, signal });
+  return {
+    // Most messages are far smaller; the large ones are what fills a part.
+    unknownSize: 100_000,
+    async list() {
+      const items: OutlineItem[] = [];
+      const errors: string[] = [];
+      /** Mailboxes whose listing failed, with why. */
+      const failed = new Map<string, string>();
+      let messages = 0;
+      await eachLimit(users, USER_CONCURRENCY, signal, async (user) => {
+        let mailbox: Awaited<ReturnType<typeof listMailbox>>;
+        try {
+          mailbox = await listMailbox(client, user, signal);
+        } catch (error) {
+          // A refusal of the key or the delegation concerns every mailbox: the run fails.
+          if (signal.aborted || (error instanceof GmailError && error.scope === "source")) throw error;
+          failed.set(user, messageOf(error, "the mailbox could not be listed"));
+          return;
+        }
+        let skipped = 0;
+        for (const id of mailbox.ids) {
+          if (!MESSAGE_ID.test(id)) {
+            skipped += 1;
+            continue;
+          }
+          items.push({ path: `${user}/messages/${id}.eml`, version: id, size: null, modTime: null });
+        }
+        if (skipped > 0) errors.push(`${user}: ${skipped} message(s) skipped, an ID the copy cannot hold`);
+        items.push({
+          path: `${user}/labels.json`,
+          version: createHash("sha256").update(mailbox.labels).digest("hex"),
+          size: Buffer.byteLength(mailbox.labels),
+          modTime: null,
+          content: mailbox.labels,
+        });
+        messages += mailbox.ids.length - skipped;
+      });
+      const reasons = users.filter((user) => failed.has(user)).map((user) => failed.get(user)!);
+      if (users.length > 0 && reasons.length === users.length) {
+        throw new GmailError(`No mailbox could be listed: ${reasons[0]}`);
+      }
+      for (const user of users) if (failed.has(user)) errors.push(`${user}: ${failed.get(user)}`);
+      await log(`${plural(users.length - failed.size, "mailbox", "mailboxes")}, ${messages} messages`);
+      return {
+        items,
+        errors,
+        warnings:
+          failed.size > 0
+            ? [
+                `${plural(failed.size, "mailbox", "mailboxes")} could not be listed; the snapshot keeps their earlier backup`,
+              ]
+            : [],
+        // A mailbox whose listing failed stays as it is; mailboxes no longer listed leave the copy.
+        keep: (file) => failed.has(file.split("/")[0] ?? ""),
+      };
+    },
+    async fetch(batch, root) {
+      const failures: FetchFailure[] = [];
+      await eachLimit(batch, CONCURRENCY, signal, async (item) => {
+        const failure = await download(client, item, root, signal);
+        if (failure) failures.push(failure);
+      });
+      return failures;
+    },
+  };
+}

@@ -6,6 +6,7 @@ import {
   FolderGit2,
   Handshake,
   HardDrive,
+  Mail,
   Package,
   Play,
   TriangleAlert,
@@ -40,6 +41,7 @@ export const KIND_ICONS: Record<SourceKind, LucideIcon> = {
   s3_bucket: HardDrive,
   github: FolderGit2,
   hubspot: Handshake,
+  gmail: Mail,
 };
 
 /** What each kind backs up, for the kind chooser and the empty dashboard. */
@@ -50,6 +52,7 @@ export const KIND_TEXTS = {
   s3_bucket: "kindS3Bucket",
   github: "kindGithub",
   hubspot: "kindHubSpot",
+  gmail: "kindGmail",
 } as const satisfies Record<SourceKind, keyof typeof messages.en>;
 
 const DAY_KEYS = ["day0", "day1", "day2", "day3", "day4", "day5", "day6"] as const;

@@ -3,6 +3,7 @@ import { AGENT_TOKEN_PREFIX } from "@backup/shared/api/agent";
 import type {
   DriveConfig,
   GithubConfig,
+  GmailConfig,
   ParsedSourceInput,
   PersonioConfig,
   S3BucketConfig,
@@ -29,6 +30,7 @@ export type ServiceAccountKey = {
   client_email: string;
   client_id: string;
   private_key: string;
+  private_key_id?: string;
   token_uri?: string;
 };
 
@@ -48,6 +50,29 @@ export function parseServiceAccountKey(text: string): ServiceAccountKey | null {
     // Not JSON.
   }
   return null;
+}
+
+/** What a source's view shows of its stored service account key (Google Drive, Gmail). */
+function serviceAccountView(row: SourceRow) {
+  const key = parseServiceAccountKey(decryptOrNull(row.secrets.serviceAccountKey) ?? "");
+  return { serviceAccountEmail: key?.client_email ?? null, serviceAccountClientId: key?.client_id || null };
+}
+
+/** The encrypted service account key of an input: a pasted one, or the stored one. */
+function serviceAccountSecrets(pasted: string | null | undefined, stored: Record<string, string>) {
+  if (pasted) {
+    if (!parseServiceAccountKey(pasted)) {
+      throw validationError({
+        "secrets.serviceAccountKey":
+          "Paste the service account's JSON key (it has type service_account and a private key)",
+      });
+    }
+    return { serviceAccountKey: encryptSecret(pasted.trim()) };
+  }
+  if (!stored.serviceAccountKey) {
+    throw validationError({ "secrets.serviceAccountKey": "Paste the service account's JSON key" });
+  }
+  return { serviceAccountKey: stored.serviceAccountKey };
 }
 
 /** A new agent token: shown once, stored as its SHA-256. */
@@ -120,15 +145,18 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
       createdAt: row.createdAt.toISOString(),
     };
     if (row.kind === "google_drive") {
-      const key = parseServiceAccountKey(decryptOrNull(row.secrets.serviceAccountKey) ?? "");
       return {
         ...base,
         kind: "google_drive",
-        config: {
-          ...(row.config as DriveConfig),
-          serviceAccountEmail: key?.client_email ?? null,
-          serviceAccountClientId: key?.client_id || null,
-        },
+        config: { ...(row.config as DriveConfig), ...serviceAccountView(row) },
+        agent: null,
+      };
+    }
+    if (row.kind === "gmail") {
+      return {
+        ...base,
+        kind: "gmail",
+        config: { ...(row.config as GmailConfig), ...serviceAccountView(row) },
         agent: null,
       };
     }
@@ -229,21 +257,8 @@ export async function sourceView(db: DbOrTx, id: string): Promise<Source> {
 
 /** The encrypted secrets of an input, merged into the stored ones; checks what each kind needs. */
 function secretsOf(input: ParsedSourceInput, stored: Record<string, string>): Record<string, string> {
-  if (input.kind === "google_drive") {
-    const pasted = input.secrets.serviceAccountKey;
-    if (pasted) {
-      if (!parseServiceAccountKey(pasted)) {
-        throw validationError({
-          "secrets.serviceAccountKey":
-            "Paste the service account's JSON key (it has type service_account and a private key)",
-        });
-      }
-      return { serviceAccountKey: encryptSecret(pasted.trim()) };
-    }
-    if (!stored.serviceAccountKey) {
-      throw validationError({ "secrets.serviceAccountKey": "Paste the service account's JSON key" });
-    }
-    return { serviceAccountKey: stored.serviceAccountKey };
+  if (input.kind === "google_drive" || input.kind === "gmail") {
+    return serviceAccountSecrets(input.secrets.serviceAccountKey, stored);
   }
   if (input.kind === "personio") {
     const secret = input.secrets.clientSecret;
@@ -281,7 +296,7 @@ function secretsOf(input: ParsedSourceInput, stored: Record<string, string>): Re
 }
 
 function configOf(input: ParsedSourceInput): Record<string, unknown> {
-  if (input.kind === "google_drive") return input.config;
+  if (input.kind === "google_drive" || input.kind === "gmail") return input.config;
   if (input.kind === "personio")
     return { ...input.config, baseUrl: input.config.baseUrl.replace(/\/+$/, "") };
   if (input.kind === "s3_bucket")
