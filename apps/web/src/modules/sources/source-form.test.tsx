@@ -461,6 +461,38 @@ describe("source form", () => {
     });
   });
 
+  it("backs up an organization's active repositories unless told which ones", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      "POST /sources": { status: 201, body: { source: githubSource(), token: null } },
+    });
+    const user = userEvent.setup();
+    renderPage(<NewSourcePage kind="github" />);
+    await user.type(await screen.findByLabelText("Name"), "Code");
+    expect(screen.getByRole("radio", { name: "All active repositories of an organization" })).toBeChecked();
+    expect(screen.queryByLabelText("Repositories")).toBeNull();
+    const organization = screen.getByLabelText("Organization");
+    expect(screen.getByText(/archived ones are left out/)).toBeVisible();
+    await user.type(organization, "acme labs");
+    await user.type(screen.getByLabelText("Access token"), "token-token-token");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    expect(
+      await screen.findByText("Enter the organization's name as in its address, e.g. acme"),
+    ).toBeVisible();
+    expect(organization).toHaveAttribute("aria-invalid", "true");
+    expect(requests(fetch, "POST /sources")).toHaveLength(0);
+
+    await user.clear(organization);
+    await user.type(organization, "https://github.com/acme");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
+    expect(requests(fetch, "POST /sources")[0]!.body).toMatchObject({
+      kind: "github",
+      config: { organization: "https://github.com/acme", repositories: [] },
+      secrets: { token: "token-token-token" },
+    });
+  });
+
   it("asks for the GitHub repositories, one per line, and a write-only token", async () => {
     const fetch = stubApi({
       "GET /target": { body: target() },
@@ -470,6 +502,7 @@ describe("source form", () => {
     const { router } = renderPage(<NewSourcePage kind="github" />);
     await user.type(await screen.findByLabelText("Name"), "Code");
     expect(screen.getByText(/Issues, pull request comments and releases are not part/)).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: "Selected repositories" }));
     const repositories = screen.getByLabelText("Repositories");
     await user.type(repositories, "acme{Enter}{Enter}");
     const token = screen.getByLabelText("Access token");
@@ -487,7 +520,7 @@ describe("source form", () => {
     await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
     expect(requests(fetch, "POST /sources")[0]!.body).toMatchObject({
       kind: "github",
-      config: { repositories: ["acme/website", "https://github.com/acme/handbook.git"] },
+      config: { organization: null, repositories: ["acme/website", "https://github.com/acme/handbook.git"] },
       secrets: { token: "token-token-token" },
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.github}`));
@@ -506,7 +539,7 @@ describe("source form", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.github}`)).toHaveLength(1));
     const body = requests(fetch, `PUT /sources/${IDS.github}`)[0]!.body as Record<string, unknown>;
-    expect(body.config).toEqual({ repositories: ["acme/website", "acme/handbook"] });
+    expect(body.config).toEqual({ organization: null, repositories: ["acme/website", "acme/handbook"] });
     expect(body.secrets).toEqual({});
   });
 

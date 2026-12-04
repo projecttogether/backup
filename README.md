@@ -22,7 +22,8 @@ as Hetzner Object Storage.
 - **S3 buckets:** the objects of an S3-compatible bucket, or of one folder
   in it, through a read-only key; for example the uploads an app keeps in a
   bucket.
-- **GitHub:** repositories with every branch, tag and pull request, and
+- **GitHub:** every active (not archived) repository of an organization,
+  or selected repositories, with every branch, tag and pull request, and
   their wikis, as git bundles, through a read-only token.
 - **HubSpot:** the CRM's contacts, companies, deals, tickets and
   activities with every property, their associations, the owners and the

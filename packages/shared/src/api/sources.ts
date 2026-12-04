@@ -304,28 +304,60 @@ export const githubRepositorySchema = z.preprocess(
   }),
 );
 
-export const githubConfigSchema = z.object({
-  /** owner/name of each repository; the same one twice (in any case) counts once. */
-  repositories: z
-    .array(githubRepositorySchema)
-    .min(1, "Add at least one repository")
-    .max(200, "At most 200 repositories")
-    .transform((list) => {
-      const seen = new Set<string>();
-      return list.filter((repository) => {
-        const key = repository.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-    }),
-});
+/**
+ * An organization by its name; its address (https://github.com/acme, or a page of it under
+ * https://github.com/orgs/acme/) becomes acme. A repository's is refused: it is not the organization.
+ */
+export const GITHUB_ORGANIZATION = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+
+export const githubOrganizationSchema = z.preprocess(
+  (value) =>
+    typeof value === "string"
+      ? value
+          .trim()
+          .replace(/^https:\/\/github\.com\/orgs\/([^/]+)(\/.*)?$/i, "$1")
+          .replace(/^https:\/\/github\.com\/([^/]+)\/?$/i, "$1")
+      : value,
+  z.string().regex(GITHUB_ORGANIZATION, {
+    error: (issue) =>
+      String(issue.input).includes("/")
+        ? "Enter only the organization, e.g. acme. For single repositories, choose Selected repositories."
+        : "Enter the organization's name as in its address, e.g. acme",
+  }),
+);
+
+export const githubConfigSchema = z
+  .object({
+    /** Every repository of this organization that is not archived, when set; then `repositories` is empty. */
+    organization: githubOrganizationSchema.nullable().default(null),
+    /** owner/name of each repository; the same one twice (in any case) counts once. */
+    repositories: z
+      .array(githubRepositorySchema)
+      .max(200, "At most 200 repositories")
+      .default([])
+      .transform((list) => {
+        const seen = new Set<string>();
+        return list.filter((repository) => {
+          const key = repository.toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      }),
+  })
+  .superRefine((value, context) => {
+    if (value.organization === null && value.repositories.length === 0) {
+      context.addIssue({ code: "custom", path: ["repositories"], message: "Add at least one repository" });
+    }
+  })
+  .transform((value) => (value.organization === null ? value : { ...value, repositories: [] }));
 export type GithubConfig = z.infer<typeof githubConfigSchema>;
 
 /** A fine-grained token with read access to Contents and Metadata, or a classic one with `repo`. */
 export const githubSecretsInputSchema = z.object({ token: secretInput(500) });
 
 export const githubConfigViewSchema = z.object({
+  organization: z.string().nullable(),
   repositories: z.array(z.string()),
   tokenHint: z.string().nullable(),
 });

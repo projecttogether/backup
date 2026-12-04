@@ -121,7 +121,7 @@ export function githubSource(overrides: Partial<Extract<Source, { kind: "github"
     id: IDS.github,
     name: "Code",
     kind: "github",
-    config: { repositories: ["acme/website", "acme/handbook"], tokenHint: "…c0de" },
+    config: { organization: null, repositories: ["acme/website", "acme/handbook"], tokenHint: "…c0de" },
     agent: null,
     ...overrides,
   };

@@ -160,12 +160,18 @@ export const messages = defineMessages({
     githubTitle: "GitHub",
     githubHelp:
       "Each repository is saved with every branch, tag and pull request as a git bundle, and its wiki too when it has pages. Issues, pull request comments and releases are not part of a repository.",
+    githubScopeOrganization: "All active repositories of an organization",
+    githubScopeRepositories: "Selected repositories",
+    githubOrganization: "Organization",
+    githubOrganizationHint:
+      "Its name as in its address, e.g. acme for github.com/acme. Repositories added later are backed up too; archived ones are left out.",
     githubRepositories: "Repositories",
     githubRepositoriesHint: "One per line, as owner/name, e.g. acme/website. At most 200.",
     githubToken: "Access token",
     githubTokenHint:
-      "A fine-grained personal access token with read-only access to Contents and Metadata of these repositories, or a classic token with the repo scope.",
+      "A fine-grained personal access token with read-only access to Contents and Metadata of the repositories (for an organization: all its repositories), or a classic token with the repo scope.",
     repositories: "Repositories",
+    repositoriesOfOrganization: "All active repositories of {organization}",
     moreRepositories: "and {count} more",
     // HubSpot
     hubspotTitle: "HubSpot",

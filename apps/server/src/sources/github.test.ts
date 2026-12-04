@@ -69,10 +69,10 @@ const refsOf = (remote: string) =>
     .filter((line) => /\trefs\/(heads|tags)\/[^^]+$/.test(line))
     .sort();
 
-const sourceOf = (repositories: string[]) =>
+const sourceOf = (repositories: string[], organization?: string) =>
   ({
     id: SOURCE_ID,
-    config: { repositories },
+    config: organization ? { organization, repositories: [] } : { repositories },
     secrets: { token: encryptSecret(TOKEN) },
   }) as unknown as SourceRow;
 
@@ -211,6 +211,8 @@ describe("the GitHub source", () => {
     ]);
     expect(listing.keep!("acme/gone.bundle")).toBe(true);
     expect(listing.keep!("acme/gone.wiki.bundle")).toBe(true);
+    // The last snapshot may write the name in another case (an organization's listing writes it as GitHub does).
+    expect(listing.keep!("Acme/Gone.bundle")).toBe(true);
     expect(listing.keep!("acme/site.bundle")).toBe(false);
 
     await expect(outlineOf(["acme/gone", "acme/lost"]).list(new Map())).rejects.toThrow(
@@ -257,6 +259,17 @@ describe("the GitHub source", () => {
       expect(listing.keep!("acme/tools.bundle")).toBe(false);
       expect(listing.errors).toEqual([]);
       expect(listing.warnings).toEqual([
+        "acme/tools: the wiki is gone or can no longer be read; the snapshot keeps its last backup",
+      ]);
+
+      // The last snapshot may write the name in another case (an organization's listing writes it as GitHub does).
+      await rm(stagingDir(SOURCE_ID), { recursive: true, force: true });
+      const typed = path.join(stagingDir(SOURCE_ID), "Acme/Tools.wiki.bundle");
+      await mkdir(path.dirname(typed), { recursive: true });
+      await writeFile(typed, "");
+      const other = await outlineOf(["acme/tools"]).list(new Map());
+      expect(other.keep!("Acme/Tools.wiki.bundle")).toBe(true);
+      expect(other.warnings).toEqual([
         "acme/tools: the wiki is gone or can no longer be read; the snapshot keeps its last backup",
       ]);
     } finally {
@@ -373,6 +386,130 @@ describe("the GitHub source", () => {
       ok: false,
       message: "GitHub refused 1 of 2 repositories: acme/gone (not found, or the token may not read it)",
       items: null,
+    });
+  });
+
+  describe("for an organization", () => {
+    /** The organization's listing, 100 a page: these repositories, then as many archived ones as asked. */
+    const organizationApi = (repositories: object[], archivedExtra = 0) => {
+      const all = [
+        ...repositories,
+        ...Array.from({ length: archivedExtra }, (_, index) => ({
+          full_name: `acme/old-${index}`,
+          archived: true,
+          size: 1,
+        })),
+      ];
+      const requests: string[] = [];
+      const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        requests.push(`${url.pathname}${url.search}`);
+        expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+        if (url.pathname !== "/orgs/acme/repos") return new Response("{}", { status: 404 });
+        const page = Number(url.searchParams.get("page"));
+        return new Response(JSON.stringify(all.slice((page - 1) * 100, page * 100)), {
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch;
+      return { requests, api: { api: "https://api.github.test", fetchImpl } };
+    };
+    const organizationOutline = (
+      organization: string,
+      api: Partial<GithubEndpoints>,
+      log: (line: string) => Promise<void> = async () => undefined,
+    ) =>
+      githubOutline(sourceOf([], organization), {
+        signal: new AbortController().signal,
+        log,
+        endpoints: endpoints(api),
+      });
+
+    it("backs up every repository that is not archived, page by page, with the sizes the listing says", async () => {
+      const { requests, api } = organizationApi(
+        [
+          { full_name: "acme/site", archived: false, size: 120 },
+          { full_name: "acme/tools", archived: false, size: 7 },
+          { full_name: "acme/empty", archived: false, size: 0 },
+          { full_name: "../escape", archived: false, size: 1 },
+        ],
+        97,
+      );
+      const log: string[] = [];
+      const listing = await organizationOutline("acme", api, async (line) => void log.push(line)).list(
+        new Map(),
+      );
+      expect(log).toEqual(["Listing 3 active repositories of acme; 97 archived ones are left out"]);
+      expect(listing.items.map((item) => [item.path, item.size]).sort()).toEqual([
+        ["acme/site.bundle", 120 * 1024],
+        ["acme/site.wiki.bundle", null],
+        ["acme/tools.bundle", 7 * 1024],
+      ]);
+      // 101 repositories: two pages, and no question for each one's size.
+      expect(requests).toEqual([
+        "/orgs/acme/repos?type=all&per_page=100&page=1",
+        "/orgs/acme/repos?type=all&per_page=100&page=2",
+      ]);
+
+      expect(await testGithub(sourceOf([], "acme"), endpoints(api))).toMatchObject({
+        ok: true,
+        message:
+          "GitHub answers: 2 repositories and 1 wiki to back up. 97 archived repositories are left out; 1 repository is empty.",
+        items: 3,
+        bytes: 127 * 1024,
+      });
+    });
+
+    it("keeps a repository of the last backup that the listing no longer shows, unless it is archived", async () => {
+      // The copy holds the last snapshot's bundles (empty files).
+      const copy = stagingDir(SOURCE_ID);
+      await mkdir(path.join(copy, "acme"), { recursive: true });
+      for (const file of [
+        "acme/site.bundle",
+        "acme/private.bundle",
+        "acme/private.wiki.bundle",
+        "acme/old.bundle",
+      ]) {
+        await writeFile(path.join(copy, file), "");
+      }
+      try {
+        // A token that waits for the organization's approval sees only public repositories.
+        const { api } = organizationApi([
+          { full_name: "acme/site", archived: false, size: 1 },
+          { full_name: "acme/old", archived: true, size: 1 },
+        ]);
+        const listing = await organizationOutline("acme", api).list(new Map());
+        expect(listing.warnings).toContain(
+          "acme/private: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup",
+        );
+        expect(listing.keep!("acme/private.bundle")).toBe(true);
+        expect(listing.keep!("acme/private.wiki.bundle")).toBe(true);
+        expect(listing.keep!("acme/old.bundle")).toBe(false);
+        expect((await testGithub(sourceOf([], "acme"), endpoints(api))).message).toBe(
+          "GitHub answers: 1 repository and 1 wiki to back up. 1 repository of the last backup is no longer listed for the token (acme/private); runs keep its last backup; 1 archived repository is left out.",
+        );
+      } finally {
+        await rm(copy, { recursive: true, force: true });
+      }
+    });
+
+    it("fails without saving when GitHub does not list the organization, or it has no active repository", async () => {
+      const missing = organizationApi([]);
+      expect(await testGithub(sourceOf([], "acme-other"), endpoints(missing.api))).toMatchObject({
+        ok: false,
+        message: "GitHub has no organization acme-other, or the token may not read it",
+      });
+      await expect(organizationOutline("acme-other", missing.api).list(new Map())).rejects.toThrow(
+        "GitHub has no organization acme-other, or the token may not read it",
+      );
+
+      const archived = organizationApi([{ full_name: "acme/site", archived: true, size: 1 }]);
+      expect(await testGithub(sourceOf([], "acme"), endpoints(archived.api))).toMatchObject({
+        ok: false,
+        message: "acme has no active repositories (1 archived)",
+      });
+      await expect(organizationOutline("acme", archived.api).list(new Map())).rejects.toThrow(
+        "acme has no active repositories",
+      );
     });
   });
 });

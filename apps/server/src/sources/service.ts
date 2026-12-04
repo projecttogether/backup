@@ -199,6 +199,8 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         ...base,
         kind: "github",
         config: {
+          // A source saved before organizations has none.
+          organization: (row.config as Partial<GithubConfig>).organization ?? null,
           repositories: (row.config as GithubConfig).repositories,
           tokenHint: token ? secretHint(token) : null,
         },
@@ -319,7 +321,9 @@ function configOf(input: ParsedSourceInput): Record<string, unknown> {
     return { ...input.config, baseUrl: input.config.baseUrl.replace(/\/+$/, "") };
   if (input.kind === "s3_bucket")
     return { ...input.config, endpoint: input.config.endpoint.replace(/\/+$/, "") };
-  if (input.kind === "github") return { repositories: input.config.repositories };
+  if (input.kind === "github") {
+    return { organization: input.config.organization, repositories: input.config.repositories };
+  }
   if (input.kind === "notion") return { skip: input.config.skip };
   return {};
 }
