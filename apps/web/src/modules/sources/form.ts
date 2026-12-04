@@ -143,11 +143,20 @@ export function initialValues(source?: Source): SourceFormValues {
   };
 }
 
-/** A size limit in the larger unit that fits it, with at most two decimals. */
+/**
+ * A size limit as the form shows it: in GB when that is at least 1 with at
+ * most two decimals, otherwise in MB; saved again, it is the same limit.
+ */
 export function sizeFields(bytes: number | null): { value: string; unit: SizeUnit } {
   if (bytes === null) return { value: "", unit: "GB" };
-  const unit: SizeUnit = bytes >= SIZE_UNITS.GB ? "GB" : "MB";
-  return { value: String(Number((bytes / SIZE_UNITS[unit]).toFixed(2))), unit };
+  for (const unit of ["GB", "MB"] as const) {
+    const value = Number((bytes / SIZE_UNITS[unit]).toFixed(2));
+    if ((unit === "MB" || value >= 1) && Math.round(value * SIZE_UNITS[unit]) === bytes) {
+      return { value: String(value), unit };
+    }
+  }
+  // A size typed with more decimals: exact in MB (1 MB is a power of 2).
+  return { value: String(bytes / SIZE_UNITS.MB), unit: "MB" };
 }
 
 /** The lines of a field, trimmed; blank lines left out. */

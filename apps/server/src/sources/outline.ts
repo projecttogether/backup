@@ -478,11 +478,12 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
   let duplicates = 0;
   let unusual = 0;
   let skipped = 0;
-  let skippedBytes = 0;
+  // Their size, when each one's is known (Notion's files have none before downloading).
+  let skippedBytes: number | null = 0;
   for (const item of listing.items) {
     if (skip?.file(item.path, item.size)) {
       skipped += 1;
-      skippedBytes += item.size ?? 0;
+      skippedBytes = item.size === null || skippedBytes === null ? null : skippedBytes + item.size;
       continue;
     }
     if (!isSafePath(item.path)) {
@@ -498,7 +499,8 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
     warnings.push(`${duplicates} item(s) skipped: another item has the same name; rename them in the source`);
   }
   if (skipped > 0) {
-    await log(`Skipped ${skipped} file(s), ${sizeText(skippedBytes)}, as the source's settings say`);
+    const size = skippedBytes === null ? "" : `, ${sizeText(skippedBytes)}`;
+    await log(`Skipped ${skipped} file(s)${size}, as the source's settings say`);
   }
 
   // The copy as it is: files that are neither listed nor kept go (removed in the source, or left over).

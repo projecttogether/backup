@@ -382,4 +382,21 @@ describe("backups through an outline, with the real restic", () => {
     await expect(lstat(path.join(stagingDir(sourceId), "Team/Raw footage"))).rejects.toThrow();
     expect((await lstat(path.join(stagingDir(sourceId), "clips"))).isDirectory()).toBe(true);
   });
+
+  it("names no size for skipped files of unknown size", async () => {
+    const fake = fakeSource({
+      "a.txt": { content: "a", time: "2026-11-01T10:00:00Z" },
+      "files/clip.mp4": { content: "video", time: "2026-11-01T10:00:00Z" },
+    });
+    const list = fake.source.list.bind(fake.source);
+    // As Notion lists its files: without a size.
+    fake.source.list = async (last) => {
+      const listing = await list(last);
+      return { ...listing, items: listing.items.map((item) => ({ ...item, size: null })) };
+    };
+    fake.source.skip = skipRules({ videos: true });
+    const result = await run(fake.source);
+    expect(result.log).toContain("Skipped 1 file(s), as the source's settings say");
+    expect(fake.fetched).toEqual([["a.txt"]]);
+  });
 });

@@ -418,8 +418,9 @@ describe("source form", () => {
     expect(requests(fetch, `PUT /sources/${IDS.s3}`)).toHaveLength(1);
   });
 
-  it("shows the stored files to skip, the size in the larger unit", async () => {
-    const skip = { videos: true, fileTypes: ["psd"], folders: ["Raw footage"], largerThan: 500 * 1024 ** 2 };
+  it("shows the stored files to skip, and saves the same size limit again", async () => {
+    // 1,100 MB is no whole number of GB with two decimals: it stays in MB.
+    const skip = { videos: true, fileTypes: ["psd"], folders: ["Raw footage"], largerThan: 1100 * 1024 ** 2 };
     const fetch = stubApi({
       "GET /target": { body: target() },
       [`GET /sources/${IDS.drive}`]: {
@@ -432,7 +433,7 @@ describe("source form", () => {
     expect(await screen.findByRole("switch", { name: "Skip video files" })).toBeChecked();
     expect(screen.getByLabelText("Skip these file types")).toHaveValue("psd");
     expect(screen.getByLabelText("Skip these folders")).toHaveValue("Raw footage");
-    expect(screen.getByLabelText("Skip files larger than")).toHaveValue("500");
+    expect(screen.getByLabelText("Skip files larger than")).toHaveValue("1100");
     expect(screen.getByRole("combobox", { name: "Unit" })).toHaveValue("MB");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.drive}`)).toHaveLength(1));
