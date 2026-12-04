@@ -162,8 +162,46 @@ export function itemErrors(result: RcloneResult, what: string): RcloneError[] {
   return items;
 }
 
-/** A file or folder as `rclone lsjson` lists it. */
+/** A file or folder as `rclone lsjson` lists it; `path` as rclone writes it in the local copy. */
 export type ListedEntry = { path: string; size: number; modTime: string; isDir: boolean };
+
+/*
+ * rclone lists a name's control characters as their pictures (a line break
+ * as ␊, U+240A; DEL as ␡) and quotes a picture that is part of the name
+ * (‛␊). It writes local files with the characters themselves. The outline
+ * works with the local names; rclone's download list takes its own.
+ */
+const QUOTE = "\u201b";
+const isPicture = (code: number) => (code > 0x2400 && code <= 0x241f) || code === 0x2421;
+const isControl = (code: number) => (code > 0 && code <= 0x1f) || code === 0x7f;
+
+/** The local name of a path as rclone lists it. */
+export function localName(listed: string): string {
+  let local = "";
+  for (let index = 0; index < listed.length; index += 1) {
+    const char = listed[index]!;
+    const next = listed.charCodeAt(index + 1);
+    if (char === QUOTE && isPicture(next)) {
+      local += listed[(index += 1)];
+      continue;
+    }
+    const code = char.charCodeAt(0);
+    local += isPicture(code) ? String.fromCharCode(code === 0x2421 ? 0x7f : code - 0x2400) : char;
+  }
+  return local;
+}
+
+/** The path as rclone lists it, of a local name (the reverse of `localName`). */
+export function remoteName(local: string): string {
+  let listed = "";
+  for (const char of local) {
+    const code = char.charCodeAt(0);
+    if (isPicture(code)) listed += `${QUOTE}${char}`;
+    else if (isControl(code)) listed += String.fromCharCode(code === 0x7f ? 0x2421 : code + 0x2400);
+    else listed += char;
+  }
+  return listed;
+}
 
 /** One line of `rclone lsjson` (one entry per line, in a JSON array); null for the array's brackets. */
 export function parseListLine(line: string): ListedEntry | null {
@@ -174,7 +212,7 @@ export function parseListLine(line: string): ListedEntry | null {
     throw new Error("rclone listed an entry without a path or time");
   }
   return {
-    path: entry.Path,
+    path: localName(entry.Path),
     size: typeof entry.Size === "number" ? entry.Size : -1,
     modTime: entry.ModTime,
     isDir: entry.IsDir === true,
@@ -214,7 +252,7 @@ export async function listRemote(
 }
 
 /**
- * Downloads the listed files (paths relative to the remote's path) into
+ * Downloads the listed files (local paths relative to the remote's path) into
  * `destination`, whatever is there already (`--no-check-dest`). rclone
  * writes each file under a temporary name first, so a file is there
  * completely or not at all. Errors about single files come back; any other
@@ -232,7 +270,7 @@ export async function copyListed(
   },
 ): Promise<{ errors: RcloneError[]; duplicates: string[] }> {
   // Separated by NUL, which no path holds: a name may hold a line break.
-  await writeFile(options.listFile, options.paths.map((item) => `${item}\0`).join(""));
+  await writeFile(options.listFile, options.paths.map((item) => `${remoteName(item)}\0`).join(""));
   const result = await rclone(
     [
       "copy",
@@ -249,5 +287,9 @@ export async function copyListed(
     options.signal,
   );
   if (options.signal.aborted) throw new Error("Stopped");
-  return { errors: itemErrors(result, options.what), duplicates: result.duplicates };
+  const errors = itemErrors(result, options.what).map((error) => ({
+    ...error,
+    object: error.object === null ? null : localName(error.object),
+  }));
+  return { errors, duplicates: result.duplicates };
 }

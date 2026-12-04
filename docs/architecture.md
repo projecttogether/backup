@@ -173,6 +173,9 @@ downloaded again.
 lsjson -R` per shared drive or folder lists it (Google Docs have no size
   before their export; their time tells their changes); `rclone copy
 --files-from0 --no-check-dest` downloads a part (`sources/rclone.ts`).
+  rclone lists control characters in names as their pictures (␊ for a line
+  break) but writes them as they are: the outline uses the local names
+  (`localName`), the download list rclone's (`remoteName`).
   Errors about single files become warnings; any other error fails the run
   before restic runs.
 - **S3 bucket:** `sources/s3-bucket.ts`, rclone with a remote defined in

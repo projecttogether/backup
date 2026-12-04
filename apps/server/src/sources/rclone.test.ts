@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseListLine, parseRcloneLog, rclone } from "./rclone";
+import { localName, parseListLine, parseRcloneLog, rclone, remoteName } from "./rclone";
 
 describe("rclone", () => {
   it("tells errors about single items from rclone's summaries and from general errors", () => {
@@ -81,6 +81,27 @@ describe("rclone", () => {
     // A line that is not an entry ends the listing: never go on with a part of it.
     expect(() => parseListLine('{"Name":"x"}')).toThrow();
     expect(() => parseListLine("{broken")).toThrow();
+  });
+
+  it("names local files as rclone writes them: control characters as they are", () => {
+    // Listed by rclone 1.76 → written by it into a local folder.
+    const names: [string, string][] = [
+      ["a\u240ab", "a\nb"],
+      ["a\u2409b\u240dc", "a\tb\rc"],
+      ["a\u2401b\u241fc", "a\u0001b\u001fc"],
+      ["a\u2421b", "a\u007fb"],
+      ["a\u201b\u240ab", "a\u240ab"],
+      ["a\u2400b", "a\u2400b"],
+      ["a\uff0fb", "a\uff0fb"],
+      ["\uff0e", "\uff0e"],
+      ["a\u201b\u201bb", "a\u201b\u201bb"],
+      ["Board/minutes \u{1F4C4}.docx", "Board/minutes \u{1F4C4}.docx"],
+    ];
+    for (const [listed, local] of names) {
+      expect(localName(listed)).toBe(local);
+      expect(remoteName(local)).toBe(listed);
+    }
+    expect(parseListLine('{"Path":"a\u240ab","Size":1,"ModTime":"2026-11-01T10:00:00Z"}')?.path).toBe("a\nb");
   });
 
   it("starts no rclone once the run is stopped", async () => {
