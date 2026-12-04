@@ -32,12 +32,16 @@ import { targetQuery } from "@/modules/target/api";
 import { useCreateSource, useUpdateSource } from "./api";
 import {
   addressesOf,
+  fileTypesOf,
   folderRow,
   initialValues,
+  linesOf,
   readServiceAccountKey,
   RETENTION_KEYS,
+  SIZE_UNITS,
   toSourceInput,
   type HourlyStep,
+  type SizeUnit,
   type SourceFormValues,
 } from "./form";
 import { messages } from "./messages";
@@ -738,6 +742,106 @@ function NotionCard({ values, change, errors, source }: Part & { source?: Source
   );
 }
 
+/** The first message about a list's entries, naming the entry it is about. */
+function listError(
+  errors: FieldErrors,
+  field: string,
+  entries: string[],
+  name: (entry: string, message: string) => string,
+) {
+  const key = Object.keys(errors).find((item) => item === field || item.startsWith(`${field}.`));
+  if (!key) return undefined;
+  const entry = key === field ? undefined : entries[Number(key.slice(field.length + 1))];
+  return entry === undefined ? errors[key] : name(entry, errors[key]!);
+}
+
+/** Files to leave out: Google Drive and S3 buckets by type, folder and size; Notion's files by type. */
+function SkipCard({ values, change, errors, notion }: Part & { notion: boolean }) {
+  const t = useT(messages);
+  const named = (item: string, message: string) => t("skipEntryError", { item, message });
+  const typesError = listError(errors, "config.skip.fileTypes", fileTypesOf(values.skipFileTypes), named);
+  const foldersError = listError(errors, "config.skip.folders", linesOf(values.skipFolders), named);
+  const sizeError = errors["config.skip.largerThan"];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("skipTitle")}</h2>
+        </CardTitle>
+        <CardDescription>{notion ? t("skipHelpNotion") : t("skipHelp")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <SwitchField
+          id="skip-videos"
+          label={t("skipVideos")}
+          hint={t("skipVideosHint")}
+          checked={values.skipVideos}
+          onChange={(checked) => change("skipVideos", checked)}
+        />
+        <TextField
+          id="skip-file-types"
+          label={t("skipFileTypes")}
+          hint={t("skipFileTypesHint")}
+          placeholder="psd, iso, zip"
+          autoComplete="off"
+          spellCheck={false}
+          value={values.skipFileTypes}
+          onChange={(value) => change("skipFileTypes", value)}
+          error={typesError}
+        />
+        {notion ? null : (
+          <>
+            <Field data-invalid={foldersError ? true : undefined}>
+              <FieldLabel htmlFor="skip-folders">{t("skipFolders")}</FieldLabel>
+              <Textarea
+                id="skip-folders"
+                rows={3}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={"Raw footage\nMarketing/Archive"}
+                value={values.skipFolders}
+                aria-invalid={foldersError ? true : undefined}
+                aria-describedby={describedBy("skip-folders", true, foldersError)}
+                onChange={(event) => change("skipFolders", event.target.value)}
+              />
+              <FieldDescription id="skip-folders-hint">{t("skipFoldersHint")}</FieldDescription>
+              {foldersError ? <FieldError id="skip-folders-error">{foldersError}</FieldError> : null}
+            </Field>
+            <Field data-invalid={sizeError ? true : undefined}>
+              <FieldLabel htmlFor="skip-larger-than">{t("skipLargerThan")}</FieldLabel>
+              <div className="flex gap-2">
+                <Input
+                  id="skip-larger-than"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  className="w-32"
+                  value={values.skipLargerThan}
+                  aria-invalid={sizeError ? true : undefined}
+                  aria-describedby={describedBy("skip-larger-than", true, sizeError)}
+                  onChange={(event) => change("skipLargerThan", event.target.value)}
+                />
+                <NativeSelect
+                  aria-label={t("skipUnit")}
+                  value={values.skipUnit}
+                  onChange={(event) => change("skipUnit", event.target.value as SizeUnit)}
+                >
+                  {Object.keys(SIZE_UNITS).map((unit) => (
+                    <NativeSelectOption key={unit} value={unit}>
+                      {unit}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <FieldDescription id="skip-larger-than-hint">{t("skipLargerThanHint")}</FieldDescription>
+              {sizeError ? <FieldError id="skip-larger-than-error">{sizeError}</FieldError> : null}
+            </Field>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Adds a source of a kind, or changes one (`source`). */
 export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source }) {
   const t = useT(messages);
@@ -830,6 +934,9 @@ export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source
         {kind === "hubspot" ? <HubSpotCard {...part} source={source} /> : null}
         {kind === "gmail" ? <GmailCard {...part} source={source} /> : null}
         {kind === "notion" ? <NotionCard {...part} source={source} /> : null}
+        {kind === "google_drive" || kind === "s3_bucket" || kind === "notion" ? (
+          <SkipCard {...part} notion={kind === "notion"} />
+        ) : null}
         <FormErrors messages={formMessages} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button

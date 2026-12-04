@@ -23,6 +23,7 @@ import {
   type OutlineItem,
   type OutlineSource,
 } from "./outline";
+import { skipRules } from "./skip";
 
 /** A source in memory: its files, what it was asked to download, and which downloads fail. */
 function fakeSource(files: Record<string, { content: string; time: string }>) {
@@ -347,5 +348,38 @@ describe("backups through an outline, with the real restic", () => {
     fake.setExtra({});
     const third = await run(fake.source);
     await expect(contentOf(third.snapshotId, "people/7/contract.pdf")).rejects.toThrow();
+  });
+
+  it("leaves out what the settings skip, also files of a failed listing, and their folders", async () => {
+    const files: Record<string, { content: string; time: string }> = {
+      "a.txt": { content: "a", time: "2026-11-01T10:00:00Z" },
+      "clips/party.MOV": { content: "video", time: "2026-11-01T10:00:00Z" },
+      "big.bin": { content: "0123456789", time: "2026-11-01T10:00:00Z" },
+      "Team/Raw footage/take 1.txt": { content: "take", time: "2026-11-01T10:00:00Z" },
+    };
+    const fake = fakeSource(files);
+    const first = await run(fake.source);
+    expect(await contentOf(first.snapshotId, "clips/party.MOV")).toBe("video");
+    expect(await contentOf(first.snapshotId, "Team/Raw footage/take 1.txt")).toBe("take");
+
+    // The folder's listing fails now: without the settings, its files would stay.
+    delete files["Team/Raw footage/take 1.txt"];
+    fake.setExtra({
+      keep: (file) => file.startsWith("Team/Raw footage/"),
+      directories: ["Team/Raw footage/empty", "clips"],
+    });
+    fake.source.skip = skipRules({ videos: true, folders: ["raw footage"], largerThan: 5 });
+    files["clips/new.mp4"] = { content: "new video", time: "2026-11-02T10:00:00Z" };
+    const second = await run(fake.source);
+    // Nothing new to download: the new video is skipped too.
+    expect(fake.fetched).toEqual([["Team/Raw footage/take 1.txt", "a.txt", "big.bin", "clips/party.MOV"]]);
+    expect(second.log).toContain("Skipped 3 file(s), 24 B, as the source's settings say");
+    expect(await contentOf(second.snapshotId, "a.txt")).toBe("a");
+    for (const file of ["clips/party.MOV", "clips/new.mp4", "big.bin", "Team/Raw footage/take 1.txt"]) {
+      await expect(contentOf(second.snapshotId, file)).rejects.toThrow();
+      await expect(lstat(path.join(stagingDir(sourceId), file))).rejects.toThrow();
+    }
+    await expect(lstat(path.join(stagingDir(sourceId), "Team/Raw footage"))).rejects.toThrow();
+    expect((await lstat(path.join(stagingDir(sourceId), "clips"))).isDirectory()).toBe(true);
   });
 });

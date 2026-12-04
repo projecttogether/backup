@@ -33,6 +33,8 @@ as Hetzner Object Storage.
 - **Notion:** the pages and databases of the teamspaces an integration is
   connected to, with their blocks, properties and the files Notion hosts;
   each run reads only the pages that changed.
+- **Skip files:** Google Drive, S3 bucket and Notion sources can leave out
+  video files, other file types, folders and files over a size.
 - **restic does the work:** encryption, deduplication, compression,
   snapshots, retention per source and integrity checks. One schedule and
   one retention per source; a daily upkeep.

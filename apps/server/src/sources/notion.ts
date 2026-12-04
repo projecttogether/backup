@@ -16,6 +16,7 @@ import {
   type OutlineSource,
 } from "./outline";
 import { sourceSecret, type SourceRow } from "./service";
+import { skipOf, skipRules } from "./skip";
 
 /*
  * Notion: the pages and databases an internal integration is connected to.
@@ -714,6 +715,8 @@ export function notionOutline(
 
   return {
     unknownSize: 5_000_000,
+    // Only the files Notion hosts, by type: the pages and databases always stay.
+    skip: skipRules(skipOf(source.config), (item) => /^pages\/[^/]+\/files\/[^/]+$/.test(item)),
 
     async list(previous) {
       await rm(spool, { recursive: true, force: true });

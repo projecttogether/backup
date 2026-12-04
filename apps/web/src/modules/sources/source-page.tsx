@@ -20,7 +20,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import { ErrorState, LoadingState } from "@/components/ui/states";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { SOURCE_KIND_LABELS, type Source, type SourceTest } from "@backup/shared/api/sources";
+import { SOURCE_KIND_LABELS, type Skip, type Source, type SourceTest } from "@backup/shared/api/sources";
 import { Detail, Details } from "@/components/detail";
 import { Page, PageHeader } from "@/components/ui/page";
 import { SourceStatusBadge } from "@/components/status";
@@ -51,6 +51,9 @@ function TestResult({ result, onDismiss }: { result: SourceTest; onDismiss: () =
     result.items !== null ? `${t("testItems")}: ${format.number(result.items)}` : null,
     result.bytes !== null ? `${t("testSize")}: ${format.bytes(result.bytes)}` : null,
     result.freeBytes !== null ? `${t("testFree")}: ${format.bytes(result.freeBytes)}` : null,
+    result.skipped
+      ? `${t("testSkipped")}: ${t("filesCount", { count: result.skipped.items })}, ${format.bytes(result.skipped.bytes)}`
+      : null,
   ].filter((fact): fact is string => fact !== null);
   return (
     <Alert variant={result.ok ? "default" : "destructive"} role="status">
@@ -152,6 +155,33 @@ function DeleteDialog(props: { source: Source; open: boolean; onOpenChange: (ope
   );
 }
 
+/** What a source's settings skip, one line each. */
+function SkipDetail({ skip }: { skip: Partial<Skip> }) {
+  const t = useT(messages);
+  const format = useFormatter();
+  const lines = [
+    skip.videos ? t("skipsVideos") : null,
+    skip.fileTypes?.length ? t("skipsFileTypes", { types: skip.fileTypes.join(", ") }) : null,
+    skip.folders?.length ? t("skipsFolders", { folders: skip.folders.join(", ") }) : null,
+    skip.largerThan != null ? t("skipsLargerThan", { size: format.bytes(skip.largerThan) }) : null,
+  ].filter((line): line is string => line !== null);
+  return (
+    <Detail label={t("skips")}>
+      {lines.length ? (
+        <ul className="grid gap-0.5">
+          {lines.map((line) => (
+            <li key={line} className="break-words">
+              {line}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="text-muted-foreground">{t("skipsNothing")}</span>
+      )}
+    </Detail>
+  );
+}
+
 /** Repositories the overview names; the edit page has all of them. */
 const SHOWN_REPOSITORIES = 10;
 
@@ -211,6 +241,9 @@ function OverviewCard({ source }: { source: Source }) {
                 ) : null}
               </ul>
             </Detail>
+          ) : null}
+          {source.kind === "google_drive" || source.kind === "s3_bucket" || source.kind === "notion" ? (
+            <SkipDetail skip={source.config.skip} />
           ) : null}
           <Detail label={t("lastSnapshot")}>
             {source.lastSnapshot ? (

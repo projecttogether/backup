@@ -2,7 +2,7 @@ import type { Dashboard } from "@backup/shared/api/dashboard";
 import { DEFAULT_NOTIFICATIONS, type Notifications } from "@backup/shared/api/notifications";
 import type { Run } from "@backup/shared/api/runs";
 import { DEFAULT_RETENTION, DEFAULT_SCHEDULE } from "@backup/shared/api/schedule";
-import type { AgentInfo, Source } from "@backup/shared/api/sources";
+import type { AgentInfo, Skip, Source } from "@backup/shared/api/sources";
 import type { Target } from "@backup/shared/api/target";
 
 /** Answers of the API for tests, with overrides. */
@@ -18,6 +18,9 @@ export const IDS = {
   notion: "0b5a3e5e-3c1f-4d8e-9f3a-000000000008",
   run: "0b5a3e5e-3c1f-4d8e-9f3a-0000000000a1",
 };
+
+/** A source that skips no files. */
+const NO_SKIP: Skip = { videos: false, fileTypes: [], folders: [], largerThan: null };
 
 const base = {
   enabled: true,
@@ -66,6 +69,7 @@ export function driveSource(overrides: Partial<Extract<Source, { kind: "google_d
     config: {
       subject: "backup@example.org",
       scope: { type: "shared_drive", driveId: "0AbCdEfGhIjKlMnOp" },
+      skip: NO_SKIP,
       serviceAccountEmail: "backups@project.iam.gserviceaccount.com",
       serviceAccountClientId: "112233445566778899",
     },
@@ -103,6 +107,7 @@ export function s3Source(overrides: Partial<Extract<Source, { kind: "s3_bucket" 
       bucket: "acme-media",
       prefix: "originals",
       accessKeyId: "MEDIAREAD",
+      skip: NO_SKIP,
       secretAccessKeyHint: "…b33f",
     },
     agent: null,
@@ -156,7 +161,7 @@ export function notionSource(overrides: Partial<Extract<Source, { kind: "notion"
     id: IDS.notion,
     name: "Wiki pages",
     kind: "notion",
-    config: { tokenHint: "…c0de" },
+    config: { skip: { videos: false, fileTypes: [] }, tokenHint: "…c0de" },
     agent: null,
     ...overrides,
   };

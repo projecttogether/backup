@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "../config";
 import { redact } from "../restic/restic";
+import type { SkipRules } from "./skip";
 
 /*
  * rclone reads Google Drive and S3 buckets. It runs without a config file:
@@ -262,6 +263,30 @@ export async function listRemote(
     );
   }
   return { duplicates: result.duplicates };
+}
+
+/**
+ * Counts the files below the remote's path and their size, as the backup
+ * takes them: those the settings skip apart. `target`: the folder of the
+ * remote's files in the copy. Throws as `listRemote` does.
+ */
+export async function countRemote(
+  remote: Remote,
+  options: { args?: string[]; what: string; signal: AbortSignal; skip: SkipRules | null; target?: string },
+) {
+  const counted = { items: 0, bytes: 0, skipped: { items: 0, bytes: 0 } };
+  await listRemote(remote, {
+    args: ["--files-only", ...(options.args ?? [])],
+    what: options.what,
+    signal: options.signal,
+    onEntry: (entry) => {
+      const file = options.target ? `${options.target}/${entry.path}` : entry.path;
+      const into = options.skip?.file(file, entry.size >= 0 ? entry.size : null) ? counted.skipped : counted;
+      into.items += 1;
+      into.bytes += Math.max(0, entry.size);
+    },
+  });
+  return counted;
 }
 
 /**

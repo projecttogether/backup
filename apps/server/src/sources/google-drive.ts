@@ -10,8 +10,9 @@ import {
   type OutlineItem,
   type OutlineSource,
 } from "./outline";
-import { copyListed, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
+import { copyListed, countRemote, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
 import { parseServiceAccountKey, sourceSecret, type SourceRow } from "./service";
+import { skipOf, skipRules } from "./skip";
 
 /*
  * Google Drive through rclone: a service account with domain-wide
@@ -161,8 +162,10 @@ export async function testDrive(source: SourceRow): Promise<SourceTest> {
       freeBytes: null,
     };
   }
+  const skip = skipRules(skipOf(source.config));
   let items = 0;
   let bytes = 0;
+  const skipped = { items: 0, bytes: 0 };
   let remotes: DriveRemote[];
   try {
     remotes = await resolveRemotes(source, key, AbortSignal.timeout(60_000));
@@ -192,13 +195,17 @@ export async function testDrive(source: SourceRow): Promise<SourceTest> {
         freeBytes: null,
       };
     }
-    const size = await rclone(["size", "gdrive:", "--json", "--fast-list"], remote.env, counting).catch(
-      () => null,
-    );
-    if (size?.code === 0) {
-      const counted = JSON.parse(size.stdout || "{}") as { count?: number; bytes?: number };
-      items += counted.count ?? 0;
-      bytes += Math.max(0, counted.bytes ?? 0);
+    const counted = await countRemote(remote, {
+      what: "Google Drive",
+      signal: counting,
+      skip,
+      target: remote.target,
+    }).catch(() => null);
+    if (counted) {
+      items += counted.items;
+      bytes += counted.bytes;
+      skipped.items += counted.skipped.items;
+      skipped.bytes += counted.skipped.bytes;
     } else {
       return {
         ok: true,
@@ -219,6 +226,7 @@ export async function testDrive(source: SourceRow): Promise<SourceTest> {
     items,
     bytes,
     freeBytes: await freeBytes(stagingDir(source.id)),
+    ...(skip ? { skipped } : {}),
   };
 }
 
@@ -254,6 +262,7 @@ export function driveOutline(
   return {
     // Google's limit for exports; files of unknown size are mostly exports.
     unknownSize: 10_000_000,
+    skip: skipRules(skipOf(source.config)),
     async list() {
       const items: OutlineItem[] = [];
       const directories: string[] = [];

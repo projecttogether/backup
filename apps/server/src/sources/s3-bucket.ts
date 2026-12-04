@@ -2,8 +2,9 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { S3BucketConfig, SourceTest } from "@backup/shared/api/sources";
 import { freeBytes, outlineStateDir, stagingDir, type OutlineItem, type OutlineSource } from "./outline";
-import { copyListed, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
+import { copyListed, countRemote, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
 import { sourceSecret, type SourceRow } from "./service";
+import { skipOf, skipRules } from "./skip";
 
 /*
  * An S3-compatible bucket through rclone, for example the files an app keeps
@@ -32,14 +33,6 @@ export function remoteOf(source: Pick<SourceRow, "config">, secretAccessKey: str
   return { env, path: `s3source:${bucket.bucket}${bucket.prefix ? `/${bucket.prefix}/` : ""}` };
 }
 
-/** Counts the objects and their size; null when rclone failed (its errors say why). */
-async function size(remote: ReturnType<typeof remoteOf>, signal: AbortSignal) {
-  const result = await rclone(["size", remote.path, "--json", "--fast-list"], remote.env, signal);
-  if (result.code !== 0) return { counted: null, result };
-  const counted = JSON.parse(result.stdout || "{}") as { count?: number; bytes?: number };
-  return { counted: { items: counted.count ?? 0, bytes: Math.max(0, counted.bytes ?? 0) }, result };
-}
-
 /** Can the key read the bucket, and how much is there? */
 export async function testS3Bucket(source: SourceRow): Promise<SourceTest> {
   const remote = remoteOf(source, sourceSecret(source, "secretAccessKey"));
@@ -57,27 +50,33 @@ export async function testS3Bucket(source: SourceRow): Promise<SourceTest> {
       freeBytes: null,
     };
   }
+  const skip = skipRules(skipOf(source.config));
   const counting = AbortSignal.timeout(180_000);
-  const { counted, result } = await size(remote, counting);
-  if (!counted && !counting.aborted) {
-    return {
-      ok: false,
-      message: `The bucket refused: ${rcloneSummary(result.errors, `rclone exited with ${result.code}`)}`,
-      items: null,
-      bytes: null,
-      freeBytes: null,
-    };
+  let counted: Awaited<ReturnType<typeof countRemote>> | null = null;
+  try {
+    counted = await countRemote(remote, { args: SERVER_TIME, what: "The bucket", signal: counting, skip });
+  } catch (error) {
+    if (!counting.aborted) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : "The bucket refused",
+        items: null,
+        bytes: null,
+        freeBytes: null,
+      };
+    }
   }
   return {
     ok: true,
     message: !counted
       ? "The bucket answers. Counting the objects took too long; the first backup shows the size."
-      : counted.items === 0
+      : counted.items + counted.skipped.items === 0
         ? "The bucket answers, but holds no objects here. Check the bucket's and the folder's names."
         : "The bucket answers.",
     items: counted?.items ?? null,
     bytes: counted?.bytes ?? null,
     freeBytes: await freeBytes(stagingDir(source.id)),
+    ...(skip && counted ? { skipped: counted.skipped } : {}),
   };
 }
 
@@ -88,6 +87,7 @@ export function s3BucketOutline(
 ): OutlineSource {
   const remote = remoteOf(source, sourceSecret(source, "secretAccessKey"));
   return {
+    skip: skipRules(skipOf(source.config)),
     async list() {
       await options.log("Listing the bucket");
       const items: OutlineItem[] = [];
