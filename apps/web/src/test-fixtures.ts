@@ -15,6 +15,7 @@ export const IDS = {
   github: "0b5a3e5e-3c1f-4d8e-9f3a-000000000005",
   hubspot: "0b5a3e5e-3c1f-4d8e-9f3a-000000000006",
   gmail: "0b5a3e5e-3c1f-4d8e-9f3a-000000000007",
+  notion: "0b5a3e5e-3c1f-4d8e-9f3a-000000000008",
   run: "0b5a3e5e-3c1f-4d8e-9f3a-0000000000a1",
 };
 
@@ -144,6 +145,18 @@ export function gmailSource(overrides: Partial<Extract<Source, { kind: "gmail" }
       serviceAccountEmail: "backups@project.iam.gserviceaccount.com",
       serviceAccountClientId: "112233445566778899",
     },
+    agent: null,
+    ...overrides,
+  };
+}
+
+export function notionSource(overrides: Partial<Extract<Source, { kind: "notion" }>> = {}): Source {
+  return {
+    ...base,
+    id: IDS.notion,
+    name: "Wiki pages",
+    kind: "notion",
+    config: { tokenHint: "…c0de" },
     agent: null,
     ...overrides,
   };

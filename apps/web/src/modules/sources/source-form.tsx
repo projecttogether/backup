@@ -705,6 +705,39 @@ function HubSpotCard({ values, change, errors, source }: Part & { source?: Sourc
   );
 }
 
+function NotionCard({ values, change, errors, source }: Part & { source?: Source }) {
+  const t = useT(messages);
+  const hint = source?.kind === "notion" ? source.config.tokenHint : null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("notionTitle")}</h2>
+        </CardTitle>
+        <CardDescription>{t("notionHelp")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <ol className="text-muted-foreground grid list-decimal gap-2 pl-5 text-sm">
+          <li>{t("notionStep1")}</li>
+          <li>{t("notionStep2")}</li>
+          <li>{t("notionStep3")}</li>
+        </ol>
+        <SecretField
+          id="notion-token"
+          label={t("notionToken")}
+          stored={hint !== null}
+          hint={hint}
+          description={t("notionTokenHint")}
+          placeholder="ntn_…"
+          value={values.notionToken}
+          onChange={(value) => change("notionToken", value)}
+          error={errors["secrets.token"]}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Adds a source of a kind, or changes one (`source`). */
 export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source }) {
   const t = useT(messages);
@@ -796,6 +829,7 @@ export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source
         {kind === "github" ? <GithubCard {...part} source={source} /> : null}
         {kind === "hubspot" ? <HubSpotCard {...part} source={source} /> : null}
         {kind === "gmail" ? <GmailCard {...part} source={source} /> : null}
+        {kind === "notion" ? <NotionCard {...part} source={source} /> : null}
         <FormErrors messages={formMessages} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button

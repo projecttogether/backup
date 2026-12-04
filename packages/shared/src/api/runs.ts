@@ -10,6 +10,7 @@ const runSourceKindSchema = z.enum([
   "github",
   "hubspot",
   "gmail",
+  "notion",
 ]);
 
 /**

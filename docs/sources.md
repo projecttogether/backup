@@ -371,9 +371,59 @@ the users whose mail is backed up, and choose the retention with that in
 mind. Only admins can see or download snapshots, and every download is in
 the audit log.
 
+## Notion
+
+The pages and databases of Notion teamspaces, with the files Notion hosts,
+through an internal integration that may only read content. Notion's API
+has no choice of teamspaces: an integration sees exactly the pages it is
+connected to, with their subpages and databases. To back up a teamspace,
+connect the integration to each of its top-level pages. Each run saves:
+
+| File                                 | Content                                                                                                                                    |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `index.json`                         | Every page and database: title, parent and address                                                                                         |
+| `pages/<page id>/page.json`          | The page with every property, and its blocks as Notion's API sends them (each block's own blocks in its `children`)                        |
+| `pages/<page id>/files/`             | The files Notion hosts: of file, image, video, audio and PDF blocks (`<block id>-<name>`), the page's cover and icon, and files properties |
+| `data-sources/<id>/data-source.json` | A database's columns; its rows are pages                                                                                                   |
+
+1. **The integration:** in Notion, as a workspace owner, under
+   Settings → Connections → Develop or manage integrations, create an
+   internal integration for the workspace. Under Capabilities, tick only
+   **Read content** (no inserting, updating, comments or user information).
+   Copy its secret (`ntn_…`).
+2. **What it sees:** in each teamspace to back up, open each top-level
+   page, then **•••** → **Connections** → the integration. Its subpages and
+   databases follow. A new top-level page needs the same step.
+3. In Backup, add a source of the kind **Notion** with the secret.
+4. **Test** shows the integration's name and whether it sees pages.
+
+Backup speaks Notion's API version `2026-12-01`. Search lists the pages and
+databases the integration sees. A page whose edit time is that of the last
+snapshot is not read again, and its files are not downloaded again
+([below](#how-large-sources-fit)); a changed page is read with all its
+blocks. Notion rounds edit times to the minute, so a page edited in the
+last three minutes is read again by the next run. Notion's file addresses
+expire after an hour: each file gets a fresh one when it is downloaded.
+Files that are only linked (external) are not downloaded; `page.json` keeps
+their address. Notion allows about three requests per second: a first
+backup reads every page, about one page per second.
+
+When Notion refuses the secret or its search fails, the run fails and saves
+nothing. A page that cannot be read is listed in the run's log, the run
+ends with a warning, and the snapshot holds the page's earlier version, if
+there is one. Search can lag behind: a page of the last snapshot that
+search leaves out is asked for by its ID. Deleted pages, pages in the trash
+and pages no longer shared with the integration leave the next snapshot;
+earlier snapshots keep them.
+
+Not in the backup: comments, page history, and anything the integration is
+not connected to. Blocks Notion's API cannot read show up as `unsupported`.
+In `page.json`, relations, people and mentions stop at 25 per property, as
+Notion's API sends them.
+
 ## How large sources fit
 
-Google Drive, S3 buckets, Personio, GitHub, HubSpot and Gmail can hold far more than
+Google Drive, S3 buckets, Personio, GitHub, HubSpot, Gmail and Notion can hold far more than
 Backup's server has room for. Their local copy (`/data/staging/<source id>`) is an
 outline: every file of the last snapshot is there with its size and time,
 but empty (a sparse file that takes no room). Each run:
@@ -521,6 +571,18 @@ string (as for Google Drive).
   "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
   "config": { "users": ["ada@example.org", "grace@example.org"] },
   "secrets": { "serviceAccountKey": "<the JSON key, as a string>" }
+}
+```
+
+**Notion** (nothing to configure: the integration sees what it is connected to):
+
+```json
+{
+  "kind": "notion",
+  "name": "Notion",
+  "schedule": { "type": "daily", "time": "00:30" },
+  "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
+  "secrets": { "token": "<the internal integration's secret>" }
 }
 ```
 

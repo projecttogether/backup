@@ -26,6 +26,7 @@ export const messages = defineMessages({
     kindHubSpot:
       "Contacts, companies, deals, tickets and activities with every property, through a HubSpot service key.",
     kindGmail: "The mailboxes of Google Workspace users, with their labels, through a service account.",
+    kindNotion: "The pages and databases of Notion teamspaces, with their files, through an integration.",
     chooseTitle: "Add source",
     chooseDescription: "Choose what to back up.",
     // Back up now
@@ -172,6 +173,17 @@ export const messages = defineMessages({
       "Create a service key in HubSpot (Development → Keys → Service keys) with these read scopes, and paste the key. A legacy private app's token works too.",
     hubspotScopes: "Read scopes",
     accessToken: "Access token",
+    // Notion
+    notionTitle: "Notion",
+    notionHelp:
+      "Notion's API has no choice of teamspaces: the integration backs up the pages it is connected to, and their subpages and databases.",
+    notionStep1:
+      "In Notion, create an internal integration (Settings → Connections → Develop or manage integrations) with only the capability Read content.",
+    notionStep2:
+      "In each teamspace to back up, open each top-level page, then ••• → Connections → add the integration. Its subpages follow.",
+    notionStep3: "Paste the integration's secret here, then use Test.",
+    notionToken: "Internal integration secret",
+    notionTokenHint: "Starts with ntn_.",
     // Buttons and results
     create: "Add source",
     save: "Save",

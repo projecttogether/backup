@@ -332,7 +332,7 @@ describe("the HubSpot export", () => {
       records: { contacts: [5, 1, 3, 2, 4], companies: [7], deals: [] },
       associations: { "contacts-companies": { 1: [7], 3: [7] } },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([]);
     expect(listing.warnings).toEqual([]);
     const paths = listing.items.map((item) => item.path).sort();
@@ -409,7 +409,7 @@ describe("the HubSpot export", () => {
 
   it("splits records into files at stable boundaries: an unchanged account keeps its versions", async () => {
     const ids = Array.from({ length: 60 }, (_, index) => 1000 + index * 7);
-    const first = await outlineOf(fakeHubSpot({ records: { contacts: ids } }).fetchImpl, 5).list();
+    const first = await outlineOf(fakeHubSpot({ records: { contacts: ids } }).fetchImpl, 5).list(new Map());
     const before = files(first.items);
     const chunks = Object.keys(before).filter((file) => file.startsWith("contacts/"));
     expect(chunks.length).toBeGreaterThan(6);
@@ -426,14 +426,14 @@ describe("the HubSpot export", () => {
     const again = await outlineOf(
       fakeHubSpot({ records: { contacts: [...ids].reverse() } }).fetchImpl,
       5,
-    ).list();
+    ).list(new Map());
     expect(files(again.items)).toEqual(before);
 
     // One record gone in the middle: only the files around it change.
     const fewer = await outlineOf(
       fakeHubSpot({ records: { contacts: ids.filter((id) => id !== ids[30]) } }).fetchImpl,
       5,
-    ).list();
+    ).list(new Map());
     const after = files(fewer.items);
     const changed = new Set(
       [...Object.keys(before), ...Object.keys(after)].filter((file) => before[file] !== after[file]),
@@ -448,7 +448,7 @@ describe("the HubSpot export", () => {
       deleted: [2],
       tooMany: { path: "/crm/v3/objects/contacts/batch/read", policy: "TEN_SECONDLY_ROLLING" },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([]);
     expect(waits.some((ms) => ms > 1500 && ms <= 2000)).toBe(true);
     expect(fake.calls.filter((call) => call === "POST /crm/v3/objects/contacts/batch/read")).toHaveLength(2);
@@ -461,9 +461,11 @@ describe("the HubSpot export", () => {
       records: { contacts: [1] },
       tooMany: { path: "/crm/v3/objects/contacts", policy: "DAILY" },
     });
-    await expect(outlineOf(daily.fetchImpl).list()).rejects.toThrow(/daily API limit/);
+    await expect(outlineOf(daily.fetchImpl).list(new Map())).rejects.toThrow(/daily API limit/);
     const refused = fakeHubSpot({ records: { contacts: [1] }, token: "pat-eu1-other" });
-    await expect(outlineOf(refused.fetchImpl).list()).rejects.toThrow("HubSpot refused the access token");
+    await expect(outlineOf(refused.fetchImpl).list(new Map())).rejects.toThrow(
+      "HubSpot refused the access token",
+    );
   });
 
   it("goes on without an object the token may not read, and keeps its files", async () => {
@@ -472,7 +474,7 @@ describe("the HubSpot export", () => {
       associations: { "contacts-tickets": { 1: [5] } },
       refused: ["tickets"],
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([
       "HubSpot refused to read the pipelines of tickets: the access token lacks the scope tickets",
       "HubSpot refused to read the properties of tickets: the access token lacks the scope tickets",
@@ -492,7 +494,7 @@ describe("the HubSpot export", () => {
     expect(fake.calls.some((call) => call.includes("/tickets/batch/read"))).toBe(false);
 
     const nothing = fakeHubSpot({ records: {}, refused: [...ASSOCIATION_PAIRS.flat()] });
-    await expect(outlineOf(nothing.fetchImpl).list()).rejects.toThrow(
+    await expect(outlineOf(nothing.fetchImpl).list(new Map())).rejects.toThrow(
       "No object could be read from HubSpot. HubSpot refused to read the properties of contacts: the access token lacks the scope crm.objects.contacts.read",
     );
   });
@@ -502,7 +504,7 @@ describe("the HubSpot export", () => {
       records: { contacts: [1, 2, 3], emails: [11, 12, 13, 14, 15] },
       associations: { "contacts-emails": { 1: [12, 11], 2: [15, 11, 13, 12, 14], 3: [13] } },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([]);
     const found = (await lines(
       path.join(spoolDir(source.id), "associations/contacts-emails/from-1.ndjson"),
@@ -544,7 +546,7 @@ describe("the HubSpot export", () => {
         ],
       },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([
       "HubSpot could not read the associations of contacts with companies completely",
     ]);
@@ -566,7 +568,7 @@ describe("the HubSpot export", () => {
         ],
       },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([
       "HubSpot could not read the associations of contacts with deals completely",
     ]);
@@ -629,7 +631,7 @@ describe("the HubSpot export", () => {
         },
       },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([
       "HubSpot did not send every record to read contacts",
       "HubSpot could not read companies completely",
@@ -649,7 +651,7 @@ describe("the HubSpot export", () => {
         { object: "contacts", tier: "highly_sensitive", names: ["health_note"], refused: true },
       ],
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([]);
     expect(listing.warnings).toEqual([
       "HubSpot refused to read the highly sensitive properties of contacts: the access token lacks the scope crm.objects.contacts.highly_sensitive.read; the export leaves out their values",
@@ -689,7 +691,7 @@ describe("the HubSpot export", () => {
         "contacts-contacts": [{ category: "USER_DEFINED", typeId: 40, label: "Colleague" }],
       },
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     const content = (file: string) =>
       JSON.parse(String(listing.items.find((item) => item.path === file)!.content)) as unknown;
     expect(content("associations/contacts-companies/labels.json")).toEqual({
@@ -715,7 +717,7 @@ describe("the HubSpot export", () => {
       associations: { "contacts-companies": { 1: [7], 1001: [7] } },
       badRequest: ["contacts-contacts"],
     });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     const sizes = (pair: string) =>
       fake.associationReads.filter((read) => read.pair === pair).map((read) => read.inputs.length);
     expect(sizes("contacts-companies")).toEqual([1000, 1]);
@@ -748,7 +750,9 @@ describe("the HubSpot export", () => {
       });
     }) as typeof open);
     try {
-      const listing = await outlineOf(fakeHubSpot({ records: { contacts: [1, 2, 3] } }).fetchImpl).list();
+      const listing = await outlineOf(fakeHubSpot({ records: { contacts: [1, 2, 3] } }).fetchImpl).list(
+        new Map(),
+      );
       const item = listing.items.find((entry) => entry.path === "contacts/records-1.ndjson")!;
       const written = await readFile(path.join(spoolDir(source.id), item.path));
       expect((await lines(path.join(spoolDir(source.id), item.path))).map((record) => record.id)).toEqual([
@@ -766,7 +770,7 @@ describe("the HubSpot export", () => {
   it("moves the files it is asked for from the spool into the copy, and removes the spool when closed", async () => {
     const fake = fakeHubSpot({ records: { contacts: [1, 2], companies: [7] } });
     const outline = outlineOf(fake.fetchImpl);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     const contacts = listing.items.find((item) => item.path === "contacts/records-1.ndjson")!;
     const spooled = await readFile(path.join(spoolDir(source.id), contacts.path), "utf8");
     const missing = { ...contacts, path: "contacts/records-99.ndjson" };
@@ -782,7 +786,7 @@ describe("the HubSpot export", () => {
 
     // A new list starts with an empty spool.
     await writeFile(path.join(spoolDir(source.id), "contacts/records-99.ndjson"), "left over\n");
-    await outline.list();
+    await outline.list(new Map());
     expect(await readdir(path.join(spoolDir(source.id), "contacts"))).toEqual(["records-1.ndjson"]);
     await outline.close!();
     await expect(stat(spoolDir(source.id))).rejects.toThrow();

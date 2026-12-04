@@ -160,6 +160,15 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         agent: null,
       };
     }
+    if (row.kind === "notion") {
+      const token = decryptOrNull(row.secrets.token);
+      return {
+        ...base,
+        kind: "notion",
+        config: { tokenHint: token ? secretHint(token) : null },
+        agent: null,
+      };
+    }
     if (row.kind === "personio") {
       const secret = decryptOrNull(row.secrets.clientSecret);
       return {
@@ -259,6 +268,12 @@ export async function sourceView(db: DbOrTx, id: string): Promise<Source> {
 function secretsOf(input: ParsedSourceInput, stored: Record<string, string>): Record<string, string> {
   if (input.kind === "google_drive" || input.kind === "gmail") {
     return serviceAccountSecrets(input.secrets.serviceAccountKey, stored);
+  }
+  if (input.kind === "notion") {
+    const token = input.secrets.token;
+    if (token) return { token: encryptSecret(token.trim()) };
+    if (!stored.token) throw validationError({ "secrets.token": "Enter the integration's secret" });
+    return { token: stored.token };
   }
   if (input.kind === "personio") {
     const secret = input.secrets.clientSecret;
