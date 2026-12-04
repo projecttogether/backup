@@ -59,6 +59,21 @@ describe("rclone", () => {
     });
   });
 
+  it("keeps the cause of an error after a long URL", () => {
+    // rclone 1.76 when Google refuses the service account's sign-in.
+    const query = `alt=json&corpora=drive&driveId=d1&fields=${"files%28id%2Cname%29%2C".repeat(30)}&pageSize=1000`;
+    const msg = `error listing: couldn't list directory: Get "https://www.googleapis.com/drive/v3/files?${query}": oauth2: cannot fetch token: 401 Unauthorized\nResponse: {\n  "error": "unauthorized_client",\n  "error_description": "Client is unauthorized to retrieve access tokens using this method."\n}`;
+    const log = JSON.stringify({ level: "error", msg, object: "" });
+    expect(parseRcloneLog(log).errors).toEqual([
+      {
+        message:
+          'error listing: couldn\'t list directory: Get "https://www.googleapis.com/drive/v3/files": oauth2: cannot fetch token: *** Unauthorized Response: { "error": "unauthorized_client", "error_description": "Client is unauthorized to retrieve access tokens using this method." }',
+        object: null,
+        kind: "general",
+      },
+    ]);
+  });
+
   it("reads rclone's listing line by line", () => {
     expect(parseListLine("[")).toBeNull();
     expect(parseListLine("]")).toBeNull();

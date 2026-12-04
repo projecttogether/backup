@@ -30,6 +30,19 @@ const DUPLICATE = /^Duplicate (object|directory) found in source/;
 /** After item errors, sync leaves deleted files in the copy: a notice about the copy, not an item. */
 const NOT_DELETING = /^not deleting (files|directories) as there were IO errors/;
 
+/**
+ * A message on one line, short enough to keep its cause: URLs lose their
+ * query, which for Google's API alone fills the 500 characters before the
+ * reason ("unauthorized_client").
+ */
+function errorMessage(text: string): string {
+  return redact(text)
+    .replace(/(https?:\/\/[^\s"?]+)\?[^\s"]*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+}
+
 /** Reads rclone's JSON log (stderr, --use-json-log): the errors, and the items skipped as duplicates. */
 export function parseRcloneLog(text: string): { errors: RcloneError[]; duplicates: string[] } {
   const errors: RcloneError[] = [];
@@ -38,7 +51,7 @@ export function parseRcloneLog(text: string): { errors: RcloneError[]; duplicate
     if (!line.trim()) continue;
     try {
       const entry = JSON.parse(line) as { level?: string; msg?: string; object?: string };
-      const message = redact(String(entry.msg ?? "error")).slice(0, 500);
+      const message = errorMessage(String(entry.msg ?? "error"));
       const object = entry.object || null;
       // Drive allows several files with one name in a folder; rclone copies only one of them.
       if (DUPLICATE.test(message)) duplicates.push(object ?? message);
@@ -59,7 +72,7 @@ export function parseRcloneLog(text: string): { errors: RcloneError[]; duplicate
       }
     } catch {
       if (/error|failed/i.test(line)) {
-        errors.push({ message: redact(line).slice(0, 500), object: null, kind: "general" });
+        errors.push({ message: errorMessage(line), object: null, kind: "general" });
       }
     }
   }
