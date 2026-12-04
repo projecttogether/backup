@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encryptSecret } from "../core/crypto";
 import { dumpSnapshot, initRepository, type Repository } from "../restic/restic";
-import { githubOutline } from "./github";
+import { githubOutline, type GithubEndpoints } from "./github";
 import { backupOutline, outlineStateDir, stagingDir } from "./outline";
 import type { SourceRow } from "./service";
 
@@ -45,26 +45,32 @@ async function publish(name: string, file: string) {
   return copy;
 }
 
-const outline = (log: string[]) =>
+type Setup = { config: object; endpoints: GithubEndpoints };
+const repositories = (): Setup => ({
+  config: { repositories: ["acme/site", "acme/tools"] },
+  endpoints: { git: base, api: null },
+});
+
+const outline = (log: string[], setup: Setup) =>
   githubOutline(
     {
       id: sourceId,
-      config: { repositories: ["acme/site", "acme/tools"] },
+      config: setup.config,
       secrets: { token: encryptSecret("token-token-token") },
     } as unknown as SourceRow,
     {
       signal: new AbortController().signal,
       log: async (line) => void log.push(line),
-      endpoints: { git: base, api: null },
+      endpoints: setup.endpoints,
     },
   );
 
-async function run() {
+async function run(setup = repositories()) {
   const log: string[] = [];
   const result = await backupOutline({
     sourceId,
     repository,
-    source: outline(log),
+    source: outline(log, setup),
     signal: new AbortController().signal,
     log: async (line) => void log.push(line),
   });
@@ -131,5 +137,55 @@ describe("GitHub backups through an outline, with the real git and restic", () =
     expect(await bundleRefs(third.snapshotId, "acme/site.wiki.bundle")).toEqual(
       await bundleRefs(first.snapshotId, "acme/site.wiki.bundle"),
     );
+  }, 120_000);
+
+  it("backs up an organization's repositories that are not archived, and drops one once it is", async () => {
+    await publish("acme/site", "index.html");
+    await publish("acme/tools", "tool.sh");
+    await publish("acme/old", "old.txt");
+    const archived = new Set(["acme/old"]);
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/orgs/acme/repos");
+      const page = ["acme/site", "acme/tools", "acme/old"].map((name) => ({
+        full_name: name,
+        archived: archived.has(name),
+        size: 1,
+      }));
+      return Response.json(url.searchParams.get("page") === "1" ? page : []);
+    }) as typeof fetch;
+    const organization = (): Setup => ({
+      config: { organization: "acme", repositories: [] },
+      endpoints: { git: base, api: "https://api.github.test", fetchImpl },
+    });
+    const copy = (file: string) =>
+      lstat(path.join(stagingDir(sourceId), file)).then(
+        () => true,
+        () => false,
+      );
+
+    const first = await run(organization());
+    expect(first.log).toContain("Listing 2 active repositories of acme; 1 archived one is left out");
+    expect(await bundleRefs(first.snapshotId, "acme/site.bundle")).toEqual(
+      sh(["ls-remote", path.join(base, "acme/site.git")])
+        .trim()
+        .split("\n")
+        .sort(),
+    );
+    expect([
+      await copy("acme/site.bundle"),
+      await copy("acme/tools.bundle"),
+      await copy("acme/old.bundle"),
+    ]).toEqual([true, true, false]);
+
+    archived.add("acme/tools");
+    const second = await run(organization());
+    expect(second.log).toContain("Listing 1 active repository of acme; 2 archived ones are left out");
+    // The copy is the snapshot's outline: the archived repository left it.
+    expect(await copy("acme/tools.bundle")).toBe(false);
+    expect(await bundleRefs(second.snapshotId, "acme/site.bundle")).toEqual(
+      await bundleRefs(first.snapshotId, "acme/site.bundle"),
+    );
+    await expect(bundleRefs(second.snapshotId, "acme/tools.bundle")).rejects.toThrow();
   }, 120_000);
 });

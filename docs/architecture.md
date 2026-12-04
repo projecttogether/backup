@@ -202,7 +202,10 @@ backend drives` lists the user's drives first; Google Docs have no size
   set `http.https://github.com/.extraheader` to a Basic header
   (`x-access-token` and the token), with `GIT_CONFIG_NOSYSTEM`, no global
   config, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, a `HOME`
-  under `DATA_DIR`, and nothing else of the app's environment. `git
+  under `DATA_DIR`, and nothing else of the app's environment. For an
+  organization, the REST API (`/orgs/<name>/repos`, 100 a page) lists the
+  repositories first and leaves out the archived ones; its sizes spare a
+  question per repository. `git
 ls-remote` per repository and wiki (six at a time) lists the refs; an
   item's version is the SHA-256 of its sorted ref lines, without the merge
   refs of pull requests. The REST API (`GET /repos/{owner}/{repo}`, its

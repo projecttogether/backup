@@ -235,6 +235,42 @@ describe("sources", () => {
     });
   });
 
+  it("saves a GitHub source of an organization, and reads one saved before as its repositories", async () => {
+    const admin = await createUser();
+    const body = {
+      kind: "github",
+      name: "Code",
+      schedule,
+      retention: DEFAULT_RETENTION,
+      config: { organization: "https://github.com/acme", repositories: ["acme/site"] },
+      secrets: { token: "github-token-1234" },
+    };
+    const created = await request("POST", "/api/v1/sources", { userId: admin.id, body });
+    expect(created.status).toBe(201);
+    expect(created.body.source.config).toEqual({
+      organization: "acme",
+      repositories: [],
+      tokenHint: "…1234",
+    });
+    const stored = await getDb().select().from(sources).where(eq(sources.id, created.body.source.id));
+    expect(stored[0]!.config).toEqual({ organization: "acme", repositories: [] });
+
+    const none = await request("PUT", `/api/v1/sources/${created.body.source.id}`, {
+      userId: admin.id,
+      body: { ...body, config: { organization: null, repositories: [] } },
+    });
+    expect(none.status).toBe(422);
+    expect(none.body.error.fields).toHaveProperty(["config.repositories"]);
+
+    // A row the previous version saved names its repositories only.
+    await getDb()
+      .update(sources)
+      .set({ config: { repositories: ["acme/site"] } })
+      .where(eq(sources.id, created.body.source.id));
+    const read = await request("GET", `/api/v1/sources/${created.body.source.id}`, { userId: admin.id });
+    expect(read.body.config).toEqual({ organization: null, repositories: ["acme/site"], tokenHint: "…1234" });
+  });
+
   it("replaces an agent token: the old one stops working", async () => {
     const admin = await createUser();
     const created = await request("POST", "/api/v1/sources", {

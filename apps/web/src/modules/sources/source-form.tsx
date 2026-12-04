@@ -633,25 +633,56 @@ function GithubCard({ values, change, errors, source }: Part & { source?: Source
         <CardDescription>{t("githubHelp")}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6">
-        <Field data-invalid={repositoriesError ? true : undefined}>
-          <FieldLabel htmlFor="github-repositories">{t("githubRepositories")}</FieldLabel>
-          <Textarea
-            id="github-repositories"
-            rows={5}
-            spellCheck={false}
-            autoComplete="off"
-            className="font-mono"
-            placeholder={"acme/website\nacme/handbook"}
-            value={values.repositories}
-            aria-invalid={repositoriesError ? true : undefined}
-            aria-describedby={describedBy("github-repositories", true, repositoriesError)}
-            onChange={(event) => change("repositories", event.target.value)}
-          />
-          <FieldDescription id="github-repositories-hint">{t("githubRepositoriesHint")}</FieldDescription>
-          {repositoriesError ? (
-            <FieldError id="github-repositories-error">{repositoriesError}</FieldError>
-          ) : null}
-        </Field>
+        <FieldSet>
+          <FieldLegend variant="label">{t("scope")}</FieldLegend>
+          <RadioGroup
+            value={values.githubScope}
+            onValueChange={(value) => change("githubScope", value as SourceFormValues["githubScope"])}
+            className="flex flex-wrap gap-6"
+          >
+            <div className="flex items-center gap-2">
+              <RadioGroupItem id="github-scope-organization" value="organization" />
+              <Label htmlFor="github-scope-organization">{t("githubScopeOrganization")}</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <RadioGroupItem id="github-scope-repositories" value="repositories" />
+              <Label htmlFor="github-scope-repositories">{t("githubScopeRepositories")}</Label>
+            </div>
+          </RadioGroup>
+          {values.githubScope === "organization" ? (
+            <TextField
+              id="github-organization"
+              label={t("githubOrganization")}
+              hint={t("githubOrganizationHint")}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="acme"
+              value={values.organization}
+              onChange={(value) => change("organization", value)}
+              error={errors["config.organization"]}
+            />
+          ) : (
+            <Field data-invalid={repositoriesError ? true : undefined}>
+              <FieldLabel htmlFor="github-repositories">{t("githubRepositories")}</FieldLabel>
+              <Textarea
+                id="github-repositories"
+                rows={5}
+                spellCheck={false}
+                autoComplete="off"
+                className="font-mono"
+                placeholder={"acme/website\nacme/handbook"}
+                value={values.repositories}
+                aria-invalid={repositoriesError ? true : undefined}
+                aria-describedby={describedBy("github-repositories", true, repositoriesError)}
+                onChange={(event) => change("repositories", event.target.value)}
+              />
+              <FieldDescription id="github-repositories-hint">{t("githubRepositoriesHint")}</FieldDescription>
+              {repositoriesError ? (
+                <FieldError id="github-repositories-error">{repositoriesError}</FieldError>
+              ) : null}
+            </Field>
+          )}
+        </FieldSet>
         <SecretField
           id="github-token"
           label={t("githubToken")}

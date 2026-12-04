@@ -52,6 +52,9 @@ export type SourceFormValues = {
   accessKeyId: string;
   secretAccessKey: SecretValue;
   // GitHub
+  /** Every active repository of an organization, or the ones listed. */
+  githubScope: "organization" | "repositories";
+  organization: string;
   /** One owner/name per line. */
   repositories: string;
   token: SecretValue;
@@ -131,6 +134,9 @@ export function initialValues(source?: Source): SourceFormValues {
     prefix: s3?.prefix ?? "",
     accessKeyId: s3?.accessKeyId ?? "",
     secretAccessKey: initialSecret(s3?.secretAccessKeyHint != null),
+    // A new source backs up an organization: the simpler choice.
+    githubScope: github && github.organization === null ? "repositories" : "organization",
+    organization: github?.organization ?? "",
     repositories: github?.repositories.join("\n") ?? "",
     token: initialSecret(github?.tokenHint != null),
     accessToken: initialSecret(hubspot?.accessTokenHint != null),
@@ -269,7 +275,10 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
     return {
       ...base,
       kind,
-      config: { repositories: linesOf(values.repositories) },
+      config:
+        values.githubScope === "organization"
+          ? { organization: values.organization, repositories: [] }
+          : { organization: null, repositories: linesOf(values.repositories) },
       secrets: token ? { token } : {},
     };
   }
@@ -313,7 +322,8 @@ export function sourceToInput(source: Source, changes: { enabled?: boolean } = {
     return { ...base, kind: "s3_bucket", config: { endpoint, region, bucket, prefix, accessKeyId, skip } };
   }
   if (source.kind === "github") {
-    return { ...base, kind: "github", config: { repositories: source.config.repositories } };
+    const { organization, repositories } = source.config;
+    return { ...base, kind: "github", config: { organization, repositories } };
   }
   if (source.kind === "hubspot") return { ...base, kind: "hubspot", config: {} };
   if (source.kind === "notion") return { ...base, kind: "notion", config: { skip: source.config.skip } };

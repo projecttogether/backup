@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import type { GithubConfig, SourceTest } from "@backup/shared/api/sources";
+import { GITHUB_REPOSITORY, type GithubConfig, type SourceTest } from "@backup/shared/api/sources";
 import { config } from "../config";
 import { redact } from "../restic/restic";
 import {
@@ -16,7 +16,9 @@ import {
 import { sourceSecret, type SourceRow } from "./service";
 
 /*
- * GitHub repositories and their wikis, through git. Each repository becomes
+ * GitHub repositories and their wikis, through git: the ones the source names,
+ * or every repository of an organization that is not archived (the REST API
+ * lists them at each run and Test). Each repository becomes
  * one file in the copy, `<owner>/<name>.bundle` (and `<owner>/<name>.wiki.bundle`
  * for a wiki with pages): a git bundle of every ref (branches, tags, pull
  * requests; not their merge refs), which `git clone` restores. Listing asks
@@ -40,6 +42,8 @@ const GITHUB: GithubEndpoints = { git: GITHUB_URL, api: GITHUB_API_URL };
 
 /** Repositories asked at a time. */
 const PARALLEL = 6;
+/** The REST API lists 100 repositories a page; an organization's listing stops after this many pages. */
+const MAX_PAGES = 100;
 /** The Test button waits this long for every repository. */
 const TEST_TIMEOUT_MS = 120_000;
 /** git's output beyond this fails (a listing of refs is far smaller). */
@@ -167,6 +171,19 @@ export function refsVersion(lines: string[]): string {
   return createHash("sha256").update(refs.join("\n")).digest("hex");
 }
 
+/** A request to the REST API, with the token, for at most 30 seconds. */
+function api(url: string, token: string, endpoints: GithubEndpoints, signal: AbortSignal) {
+  return (endpoints.fetchImpl ?? fetch)(url, {
+    headers: {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${token}`,
+      "user-agent": "Backup",
+      "x-github-api-version": "2022-11-28",
+    },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  });
+}
+
 /** The repository's size from the REST API (its `size`, in KB); null when unknown. */
 async function repositoryBytes(
   repository: string,
@@ -176,15 +193,7 @@ async function repositoryBytes(
 ): Promise<number | null> {
   if (!endpoints.api) return null;
   try {
-    const response = await (endpoints.fetchImpl ?? fetch)(`${endpoints.api}/repos/${repository}`, {
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${token}`,
-        "user-agent": "Backup",
-        "x-github-api-version": "2022-11-28",
-      },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-    });
+    const response = await api(`${endpoints.api}/repos/${repository}`, token, endpoints, signal);
     if (!response.ok) {
       await response.body?.cancel();
       return null;
@@ -195,6 +204,72 @@ async function repositoryBytes(
     if (signal.aborted) throw error;
     return null;
   }
+}
+
+/** The repositories to back up; for an organization, with the sizes its listing says and how many are archived. */
+type Selection = { repositories: string[]; sizes: Map<string, number>; archived: number };
+
+/** A source saved before organizations names repositories only. */
+const configOf = (source: SourceRow) => {
+  const stored = source.config as Partial<GithubConfig>;
+  return { organization: stored.organization ?? null, repositories: stored.repositories ?? [] };
+};
+
+/** The organization's repositories that are not archived, page by page from the REST API. */
+export async function organizationRepositories(
+  organization: string,
+  token: string,
+  endpoints: GithubEndpoints,
+  signal: AbortSignal,
+): Promise<Selection> {
+  if (!endpoints.api) throw new Error("GitHub's API is needed to list an organization's repositories");
+  const selection: Selection = { repositories: [], sizes: new Map(), archived: 0 };
+  for (let page = 1; ; page += 1) {
+    if (page > MAX_PAGES) throw new Error(`${organization} has more than ${MAX_PAGES * 100} repositories`);
+    const response = await api(
+      `${endpoints.api}/orgs/${organization}/repos?type=all&per_page=100&page=${page}`,
+      token,
+      endpoints,
+      signal,
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(
+        response.status === 401
+          ? "GitHub refused the token"
+          : response.status === 404
+            ? `GitHub has no organization ${organization}, or the token may not read it`
+            : `GitHub refused to list the repositories of ${organization} (HTTP ${response.status})`,
+      );
+    }
+    const body: unknown = await response.json();
+    if (!Array.isArray(body)) throw new Error("GitHub answered the list of repositories in an unknown form");
+    for (const item of body as { full_name?: unknown; archived?: unknown; size?: unknown }[]) {
+      const name = item?.full_name;
+      if (typeof name !== "string" || !GITHUB_REPOSITORY.test(name)) continue;
+      if (item.archived === true) {
+        selection.archived += 1;
+        continue;
+      }
+      selection.repositories.push(name);
+      if (typeof item.size === "number" && item.size >= 0) selection.sizes.set(name, item.size * 1024);
+    }
+    if (body.length < 100) break;
+  }
+  selection.repositories.sort();
+  return selection;
+}
+
+function selectRepositories(
+  config: ReturnType<typeof configOf>,
+  token: string,
+  endpoints: GithubEndpoints,
+  signal: AbortSignal,
+): Promise<Selection> {
+  if (config.organization === null) {
+    return Promise.resolve({ repositories: config.repositories, sizes: new Map(), archived: 0 });
+  }
+  return organizationRepositories(config.organization, token, endpoints, signal);
 }
 
 /** Runs `work` for each item, `limit` at a time; the first error stops the rest from starting. */
@@ -237,13 +312,17 @@ async function checkRepository(
   token: string,
   endpoints: GithubEndpoints,
   signal: AbortSignal,
+  knownBytes?: number,
 ): Promise<Checked> {
   const env = gitEnv(token, endpoints.git);
   const refs = await listRefs(remoteUrl(endpoints.git, repository, false), env, signal);
   if (refs.state !== "refs") return { repository, refs, wiki: null, bytes: null };
   // Without pages, a wiki has no repository: GitHub answers "not found", as for a wiki that is off.
   const wiki = await listRefs(remoteUrl(endpoints.git, repository, true), env, signal);
-  const bytes = refs.lines.length > 0 ? await repositoryBytes(repository, token, endpoints, signal) : null;
+  const bytes =
+    refs.lines.length > 0
+      ? (knownBytes ?? (await repositoryBytes(repository, token, endpoints, signal)))
+      : null;
   return { repository, refs, wiki, bytes };
 }
 
@@ -257,13 +336,15 @@ export async function testGithub(
   source: SourceRow,
   endpoints: GithubEndpoints = GITHUB,
 ): Promise<SourceTest> {
-  const { repositories } = source.config as GithubConfig;
+  const config = configOf(source);
   const token = sourceSecret(source, "token");
   const signal = AbortSignal.timeout(TEST_TIMEOUT_MS);
+  let selection: Selection;
   let checked: Checked[];
   try {
-    checked = await inParallel(repositories, PARALLEL, (repository) =>
-      checkRepository(repository, token, endpoints, signal),
+    selection = await selectRepositories(config, token, endpoints, signal);
+    checked = await inParallel(selection.repositories, PARALLEL, (repository) =>
+      checkRepository(repository, token, endpoints, signal, selection.sizes.get(repository)),
     );
   } catch (error) {
     return {
@@ -273,6 +354,16 @@ export async function testGithub(
         : error instanceof Error
           ? error.message
           : "GitHub could not be reached",
+      items: null,
+      bytes: null,
+      freeBytes: null,
+    };
+  }
+  const { repositories, archived } = selection;
+  if (repositories.length === 0) {
+    return {
+      ok: false,
+      message: `${config.organization} has no active repositories${archived > 0 ? ` (${archived} archived)` : ""}`,
       items: null,
       bytes: null,
       freeBytes: null,
@@ -298,6 +389,9 @@ export async function testGithub(
   const wikiFailures = checked.filter((item) => item.wiki?.state === "failed").length;
   const sizes = filled.map((item) => item.bytes).filter((bytes): bytes is number => bytes !== null);
   const notes = [
+    archived > 0
+      ? `${plural(archived, "archived repository is", "archived repositories are")} left out`
+      : null,
     empty > 0 ? `${plural(empty, "repository is", "repositories are")} empty` : null,
     wikiFailures > 0 ? `${plural(wikiFailures, "wiki", "wikis")} could not be checked` : null,
   ].filter((note): note is string => note !== null);
@@ -324,7 +418,7 @@ export function githubOutline(
   source: SourceRow,
   options: { signal: AbortSignal; log: (line: string) => Promise<void>; endpoints?: GithubEndpoints },
 ): OutlineSource {
-  const { repositories } = source.config as GithubConfig;
+  const config = configOf(source);
   const endpoints = options.endpoints ?? GITHUB;
   const token = sourceSecret(source, "token");
   const env = gitEnv(token, endpoints.git);
@@ -337,9 +431,23 @@ export function githubOutline(
     // each is a part of its own (planParts).
     unknownSize: Number.MAX_SAFE_INTEGER,
     async list() {
-      await options.log(`Listing ${plural(repositories.length, "repository", "repositories")}`);
+      const { repositories, sizes, archived } = await selectRepositories(
+        config,
+        token,
+        endpoints,
+        options.signal,
+      );
+      if (config.organization !== null) {
+        // None at all: fail rather than save a snapshot without the repositories.
+        if (repositories.length === 0) throw new Error(`${config.organization} has no active repositories`);
+        await options.log(
+          `Listing ${plural(repositories.length, "active repository", "active repositories")} of ${config.organization}${archived > 0 ? `; ${plural(archived, "archived one is", "archived ones are")} left out` : ""}`,
+        );
+      } else {
+        await options.log(`Listing ${plural(repositories.length, "repository", "repositories")}`);
+      }
       const checked = await inParallel(repositories, PARALLEL, (repository) =>
-        checkRepository(repository, token, endpoints, options.signal),
+        checkRepository(repository, token, endpoints, options.signal, sizes.get(repository)),
       );
       options.signal.throwIfAborted();
       const items: OutlineItem[] = [];

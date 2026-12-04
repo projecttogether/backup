@@ -189,11 +189,17 @@ describe("source page", () => {
 
   it("names a GitHub source's repositories, the first ten of them", async () => {
     const repositories = Array.from({ length: 12 }, (_, index) => `acme/repo-${index + 1}`);
-    stubSource(githubSource({ config: { repositories, tokenHint: "…c0de" } }));
+    stubSource(githubSource({ config: { organization: null, repositories, tokenHint: "…c0de" } }));
     renderPage(<SourcePage id={IDS.github} />);
     expect(await screen.findByText("acme/repo-1")).toBeVisible();
     expect(screen.getByText("acme/repo-10")).toBeVisible();
     expect(screen.queryByText("acme/repo-11")).not.toBeInTheDocument();
     expect(screen.getByText("and 2 more")).toBeVisible();
+  });
+
+  it("names the organization of a GitHub source that backs up all its active repositories", async () => {
+    stubSource(githubSource({ config: { organization: "acme", repositories: [], tokenHint: "…c0de" } }));
+    renderPage(<SourcePage id={IDS.github} />);
+    expect(await screen.findByText("All active repositories of acme")).toBeVisible();
   });
 });

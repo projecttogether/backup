@@ -182,7 +182,8 @@ that it found no objects.
 ## GitHub
 
 Repositories on GitHub, each with every branch, tag and pull request, and
-their wikis. git lists each repository's refs; each run clones only the
+their wikis: every repository of an organization that is not archived, or
+the repositories you name. git lists each repository's refs; each run clones only the
 repositories whose refs changed, and saves each as one
 [git bundle](https://git-scm.com/docs/git-bundle) that `git clone` restores
 ([below](#how-large-sources-fit)):
@@ -200,18 +201,28 @@ pointers only.
 1. **A read-only token:** in GitHub under Settings → Developer settings →
    Personal access tokens, create a fine-grained token for the
    repositories' owner (an organization may have to approve it), with
-   access to only these repositories and the repository permissions
+   access to all its repositories (for an organization's repositories) or
+   only these repositories, and the repository permissions
    **Contents: Read-only** and **Metadata: Read-only**. A fine-grained
    token belongs to one owner: for repositories of several owners, add a
    source per owner. A classic token with the `repo` scope works for all
    of them, but it may also write. Tokens expire: enter a new one in the
    source before the old one does.
-2. In Backup, add a source of the kind **GitHub**: the repositories, one
-   per line as `owner/name` (at most 200; a pasted address such as
-   `https://github.com/acme/website` works too), and the token. The token
-   is stored encrypted and never shown again.
+2. In Backup, add a source of the kind **GitHub**, choose what to back up,
+   and enter the token. The token is stored encrypted and never shown
+   again.
+   - **All active repositories of an organization:** the organization's
+     name as in its address (`acme` for `https://github.com/acme`). Each
+     run and **Test** ask GitHub's API for the organization's repositories,
+     so a new one is backed up from the next run on. Archived repositories
+     are left out: a repository that is archived later leaves the next
+     snapshot, and older snapshots keep it until the retention forgets
+     them. When the organization has no active repository, or GitHub does
+     not list it, the run fails and saves nothing.
+   - **Selected repositories:** one per line as `owner/name` (at most 200;
+     a pasted address such as `https://github.com/acme/website` works too).
 3. **Test** checks every repository and its wiki, and shows the size
-   GitHub reports.
+   GitHub reports and how many archived repositories it leaves out.
 
 A repository counts as changed when one of its refs does: a push, a new
 branch or tag, new commits in a pull request. GitHub's merge refs of pull
@@ -592,7 +603,9 @@ field is optional, and `largerThan` is in bytes (5 GB above:
 5 × 1024³). A change with `--id` replaces the settings: a body without
 `skip` skips nothing.
 
-**GitHub** (`repositories`: `owner/name`, at most 200):
+**GitHub** (`organization`: every repository of the organization that is not
+archived; or `repositories`: `owner/name`, at most 200, without
+`organization`):
 
 ```json
 {
@@ -600,10 +613,13 @@ field is optional, and `largerThan` is in bytes (5 GB above:
   "name": "Code",
   "schedule": { "type": "daily", "time": "04:00" },
   "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
-  "config": { "repositories": ["acme/website", "acme/handbook"] },
+  "config": { "organization": "acme" },
   "secrets": { "token": "<token>" }
 }
 ```
+
+With `"config": { "repositories": ["acme/website", "acme/handbook"] }`
+instead, it backs up these repositories only.
 
 **HubSpot** (no `config`; the service key as `accessToken`):
 

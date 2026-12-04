@@ -224,7 +224,11 @@ function OverviewCard({ source }: { source: Source }) {
               </Detail>
             </>
           ) : null}
-          {source.kind === "github" ? (
+          {source.kind === "github" && source.config.organization !== null ? (
+            <Detail label={t("repositories")}>
+              {t("repositoriesOfOrganization", { organization: source.config.organization })}
+            </Detail>
+          ) : source.kind === "github" ? (
             <Detail label={t("repositories")}>
               <ul className="grid gap-0.5">
                 {source.config.repositories.slice(0, SHOWN_REPOSITORIES).map((repository) => (
