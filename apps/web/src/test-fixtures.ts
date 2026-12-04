@@ -14,6 +14,7 @@ export const IDS = {
   s3: "0b5a3e5e-3c1f-4d8e-9f3a-000000000004",
   github: "0b5a3e5e-3c1f-4d8e-9f3a-000000000005",
   hubspot: "0b5a3e5e-3c1f-4d8e-9f3a-000000000006",
+  gmail: "0b5a3e5e-3c1f-4d8e-9f3a-000000000007",
   run: "0b5a3e5e-3c1f-4d8e-9f3a-0000000000a1",
 };
 
@@ -127,6 +128,22 @@ export function hubspotSource(overrides: Partial<Extract<Source, { kind: "hubspo
     name: "CRM",
     kind: "hubspot",
     config: { accessTokenHint: "…c0de" },
+    agent: null,
+    ...overrides,
+  };
+}
+
+export function gmailSource(overrides: Partial<Extract<Source, { kind: "gmail" }>> = {}): Source {
+  return {
+    ...base,
+    id: IDS.gmail,
+    name: "Mail",
+    kind: "gmail",
+    config: {
+      users: ["ada@example.org", "grace@example.org"],
+      serviceAccountEmail: "backups@project.iam.gserviceaccount.com",
+      serviceAccountClientId: "112233445566778899",
+    },
     agent: null,
     ...overrides,
   };

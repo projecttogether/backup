@@ -31,7 +31,10 @@ export type SourceFormValues = {
   scopeType: DriveScope["type"];
   driveId: string;
   folders: FolderRow[];
+  // Google Drive and Gmail
   serviceAccountKey: string;
+  // Gmail: the addresses, one per line
+  users: string;
   // Personio
   baseUrl: string;
   clientId: string;
@@ -77,6 +80,7 @@ function retentionStrings(retention: Retention): Record<keyof Retention, string>
 export function initialValues(source?: Source): SourceFormValues {
   const schedule = source?.schedule ?? DEFAULT_SCHEDULE;
   const drive = source?.kind === "google_drive" ? source.config : null;
+  const gmail = source?.kind === "gmail" ? source.config : null;
   const personio = source?.kind === "personio" ? source.config : null;
   const s3 = source?.kind === "s3_bucket" ? source.config : null;
   const github = source?.kind === "github" ? source.config : null;
@@ -98,6 +102,7 @@ export function initialValues(source?: Source): SourceFormValues {
         ? drive.scope.folders.map((folder) => folderRow(folder.id, folder.label))
         : [folderRow()],
     serviceAccountKey: "",
+    users: gmail?.users.join("\n") ?? "",
     baseUrl: personio?.baseUrl ?? DEFAULT_PERSONIO_URL,
     clientId: personio?.clientId ?? "",
     documents: personio?.documents ?? true,
@@ -120,6 +125,11 @@ export function repositoryLines(text: string): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+/** The addresses of a list: one per line (spaces, commas and semicolons separate them too). */
+export function addressesOf(text: string): string[] {
+  return text.split(/[\s,;]+/).filter(Boolean);
 }
 
 /** A whole number from a field; blank is 0 for counts, anything else stays invalid (NaN). */
@@ -169,6 +179,15 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
               ? { type: "all_shared_drives" }
               : { type: "folders", folders: values.folders.map(({ id, label }) => ({ id, label })) },
       },
+      secrets: key ? { serviceAccountKey: key } : {},
+    };
+  }
+  if (kind === "gmail") {
+    const key = values.serviceAccountKey.trim();
+    return {
+      ...base,
+      kind,
+      config: { users: addressesOf(values.users) },
       secrets: key ? { serviceAccountKey: key } : {},
     };
   }
@@ -225,6 +244,7 @@ export function sourceToInput(source: Source, changes: { enabled?: boolean } = {
       config: { subject: source.config.subject, scope: source.config.scope },
     };
   }
+  if (source.kind === "gmail") return { ...base, kind: "gmail", config: { users: source.config.users } };
   if (source.kind === "s3_bucket") {
     const { endpoint, region, bucket, prefix, accessKeyId } = source.config;
     return { ...base, kind: "s3_bucket", config: { endpoint, region, bucket, prefix, accessKeyId } };

@@ -15,6 +15,7 @@ import {
 import { backupCommandOutput, SELF_TAG, type Repository } from "../restic/restic";
 import { openRepository } from "../target/target";
 import { githubOutline } from "../sources/github";
+import { gmailOutline } from "../sources/gmail";
 import { driveOutline } from "../sources/google-drive";
 import { hubspotOutline } from "../sources/hubspot";
 import { backupOutline } from "../sources/outline";
@@ -26,11 +27,11 @@ import { runMaintenance } from "./maintenance";
 type RunRow = typeof runs.$inferSelect;
 
 /** Kinds of source the worker backs up itself (app sources are backed up by their agent). */
-const LOCAL_KINDS = ["google_drive", "personio", "s3_bucket", "github", "hubspot"];
+const LOCAL_KINDS = ["google_drive", "personio", "s3_bucket", "github", "hubspot", "gmail"];
 
 /**
  * Claims the next run the worker executes: the oldest queued Google Drive,
- * S3 bucket, Personio, GitHub or HubSpot backup, this app's own backup, or the upkeep. The upkeep
+ * S3 bucket, Personio, GitHub, HubSpot or Gmail backup, this app's own backup, or the upkeep. The upkeep
  * waits while any backup runs (it needs the repository to itself).
  */
 export async function claimNextRun(db: Db): Promise<RunRow | null> {
@@ -130,7 +131,9 @@ async function backupSource(
           ? githubOutline(source, { signal, log })
           : source.kind === "hubspot"
             ? hubspotOutline(source, { signal, log })
-            : personioOutline(source, { signal, log });
+            : source.kind === "gmail"
+              ? gmailOutline(source, { signal, log })
+              : personioOutline(source, { signal, log });
   const result = await backupOutline({ sourceId: source.id, repository, source: outline, signal, log });
   if (result.errors.length > 0) await appendLog(db, run.id, ...result.errors.slice(0, 150));
   await log(`Snapshot ${result.snapshotId.slice(0, 8)} saved`);

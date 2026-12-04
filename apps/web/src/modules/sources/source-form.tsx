@@ -23,7 +23,7 @@ import { SecretInput } from "@/components/ui/secret-input";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { HOURLY_STEPS, type Retention } from "@backup/shared/api/schedule";
-import { sourceInputSchema, type Source, type SourceKind } from "@backup/shared/api/sources";
+import { GMAIL_SCOPE, sourceInputSchema, type Source, type SourceKind } from "@backup/shared/api/sources";
 import { describedBy, FormErrors, SwitchField, TextField } from "@/components/form-fields";
 import { useT } from "@/i18n";
 import { ApiError } from "@/lib/api";
@@ -31,6 +31,7 @@ import { errorAt, otherErrors, serverFieldErrors, validate, type FieldErrors } f
 import { targetQuery } from "@/modules/target/api";
 import { useCreateSource, useUpdateSource } from "./api";
 import {
+  addressesOf,
   folderRow,
   initialValues,
   readServiceAccountKey,
@@ -217,14 +218,81 @@ function RetentionCard({ values, change, errors }: Part) {
   );
 }
 
-function DriveCard({ values, change, errors, source }: Part & { source?: Source }) {
+/**
+ * The service account's JSON key (write-only) and what domain-wide
+ * delegation needs: the key's client ID and the scope (Google Drive, Gmail).
+ */
+function ServiceAccountFields({
+  id,
+  scope,
+  stored,
+  values,
+  change,
+  errors,
+}: Part & {
+  id: string;
+  scope: string;
+  stored: { serviceAccountEmail: string | null; serviceAccountClientId: string | null } | null;
+}) {
   const t = useT(messages);
-  const stored = source?.kind === "google_drive" ? source.config : null;
   const pasted = readServiceAccountKey(values.serviceAccountKey);
   const clientId = pasted?.clientId ?? stored?.serviceAccountClientId ?? null;
   const keyError = errors["secrets.serviceAccountKey"];
-  const foldersError = errors["config.scope.folders"];
   const storedEmail = stored?.serviceAccountEmail ?? null;
+  const keyId = `${id}-key`;
+  return (
+    <>
+      <Field data-invalid={keyError ? true : undefined}>
+        <FieldLabel htmlFor={keyId}>{t("serviceAccountKey")}</FieldLabel>
+        <SecretInput
+          id={keyId}
+          autoComplete="off"
+          inputClassName="font-mono text-xs"
+          placeholder={'{ "type": "service_account", … }'}
+          value={values.serviceAccountKey}
+          aria-invalid={keyError ? true : undefined}
+          aria-describedby={describedBy(keyId, true, keyError)}
+          onChange={(event) => change("serviceAccountKey", event.target.value)}
+        />
+        <FieldDescription id={`${keyId}-hint`}>
+          {storedEmail ? t("keyStored", { email: storedEmail }) : t("keyHint")}
+        </FieldDescription>
+        {keyError ? <FieldError id={`${keyId}-error`}>{keyError}</FieldError> : null}
+      </Field>
+      <section
+        className="bg-muted/50 grid gap-3 rounded-lg border p-4 text-sm"
+        aria-labelledby={`${id}-delegation`}
+      >
+        <h3 id={`${id}-delegation`} className="font-medium">
+          {t("delegationTitle")}
+        </h3>
+        <p className="text-muted-foreground">{t("delegationText")}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="bg-background rounded-md border px-2 py-1 font-mono text-xs break-all">
+            {scope}
+          </code>
+          <CopyButton text={scope} />
+        </div>
+        <div className="grid gap-1">
+          <span className="font-medium">{t("clientId")}</span>
+          {clientId ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="bg-background rounded-md border px-2 py-1 font-mono text-xs">{clientId}</code>
+              <CopyButton text={clientId} />
+            </div>
+          ) : (
+            <span className="text-muted-foreground">{t("clientIdUnknown")}</span>
+          )}
+        </div>
+      </section>
+    </>
+  );
+}
+
+function DriveCard({ values, change, errors, source }: Part & { source?: Source }) {
+  const t = useT(messages);
+  const stored = source?.kind === "google_drive" ? source.config : null;
+  const foldersError = errors["config.scope.folders"];
   const setFolder = (index: number, part: "id" | "label", value: string) =>
     change(
       "folders",
@@ -355,51 +423,61 @@ function DriveCard({ values, change, errors, source }: Part & { source?: Source 
             </div>
           )}
         </FieldSet>
-        <Field data-invalid={keyError ? true : undefined}>
-          <FieldLabel htmlFor="drive-key">{t("serviceAccountKey")}</FieldLabel>
-          <SecretInput
-            id="drive-key"
+        <ServiceAccountFields
+          id="drive"
+          scope={DRIVE_SCOPE}
+          stored={stored}
+          values={values}
+          change={change}
+          errors={errors}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
+function GmailCard({ values, change, errors, source }: Part & { source?: Source }) {
+  const t = useT(messages);
+  const stored = source?.kind === "gmail" ? source.config : null;
+  // The first message about the mailboxes; one about an address names it.
+  const key = Object.keys(errors).find((item) => /^config\.users(\.\d+)?$/.test(item));
+  const address = key?.startsWith("config.users.")
+    ? addressesOf(values.users)[Number(key.slice("config.users.".length))]
+    : undefined;
+  const error = key && address ? t("addressError", { address, message: errors[key]! }) : key && errors[key];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("gmailTitle")}</h2>
+        </CardTitle>
+        <CardDescription>{t("gmailHelp")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <Field data-invalid={error ? true : undefined}>
+          <FieldLabel htmlFor="gmail-users">{t("mailboxes")}</FieldLabel>
+          <Textarea
+            id="gmail-users"
+            rows={4}
             autoComplete="off"
-            inputClassName="font-mono text-xs"
-            placeholder={'{ "type": "service_account", … }'}
-            value={values.serviceAccountKey}
-            aria-invalid={keyError ? true : undefined}
-            aria-describedby={describedBy("drive-key", true, keyError)}
-            onChange={(event) => change("serviceAccountKey", event.target.value)}
+            spellCheck={false}
+            placeholder={"ada@example.org\ngrace@example.org"}
+            value={values.users}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={describedBy("gmail-users", true, error)}
+            onChange={(event) => change("users", event.target.value)}
           />
-          <FieldDescription id="drive-key-hint">
-            {storedEmail ? t("keyStored", { email: storedEmail }) : t("keyHint")}
-          </FieldDescription>
-          {keyError ? <FieldError id="drive-key-error">{keyError}</FieldError> : null}
+          <FieldDescription id="gmail-users-hint">{t("mailboxesHint")}</FieldDescription>
+          {error ? <FieldError id="gmail-users-error">{error}</FieldError> : null}
         </Field>
-        <section
-          className="bg-muted/50 grid gap-3 rounded-lg border p-4 text-sm"
-          aria-labelledby="delegation"
-        >
-          <h3 id="delegation" className="font-medium">
-            {t("delegationTitle")}
-          </h3>
-          <p className="text-muted-foreground">{t("delegationText")}</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="bg-background rounded-md border px-2 py-1 font-mono text-xs break-all">
-              {DRIVE_SCOPE}
-            </code>
-            <CopyButton text={DRIVE_SCOPE} />
-          </div>
-          <div className="grid gap-1">
-            <span className="font-medium">{t("clientId")}</span>
-            {clientId ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="bg-background rounded-md border px-2 py-1 font-mono text-xs">
-                  {clientId}
-                </code>
-                <CopyButton text={clientId} />
-              </div>
-            ) : (
-              <span className="text-muted-foreground">{t("clientIdUnknown")}</span>
-            )}
-          </div>
-        </section>
+        <ServiceAccountFields
+          id="gmail"
+          scope={GMAIL_SCOPE}
+          stored={stored}
+          values={values}
+          change={change}
+          errors={errors}
+        />
       </CardContent>
     </Card>
   );
@@ -717,6 +795,7 @@ export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source
         {kind === "s3_bucket" ? <S3BucketCard {...part} source={source} /> : null}
         {kind === "github" ? <GithubCard {...part} source={source} /> : null}
         {kind === "hubspot" ? <HubSpotCard {...part} source={source} /> : null}
+        {kind === "gmail" ? <GmailCard {...part} source={source} /> : null}
         <FormErrors messages={formMessages} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button

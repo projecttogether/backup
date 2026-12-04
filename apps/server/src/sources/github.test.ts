@@ -266,7 +266,7 @@ describe("the GitHub source", () => {
     const listing = await outline.list();
     expect(listing.items.map((item) => item.size)).toEqual([null, null, null]);
     // Even the smallest part the backup plans (1 GB) takes one of them only.
-    expect(planParts(listing.items, 1e9, outline.unknownSize).map((part) => part.length)).toEqual([1, 1, 1]);
+    expect(planParts(listing.items, 1e9, outline).map((part) => part.length)).toEqual([1, 1, 1]);
   });
 
   it("stops git together with its helpers, which hold its output", async () => {

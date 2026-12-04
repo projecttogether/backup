@@ -10,8 +10,8 @@ On a source's page, each snapshot has a **Download** link:
 
 - **App (backup agent):** a tar file (`backup.tar` of the snapshot) with
   `manifest.json`, `db.dump` and `volumes/<name>/`.
-- **Google Drive, Personio, S3 bucket, GitHub, HubSpot:** a zip file of the
-  copy at that time.
+- **Google Drive, Personio, S3 bucket, GitHub, HubSpot, Gmail:** a zip file
+  of the copy at that time.
 
 Every download is in the audit log.
 
@@ -95,6 +95,17 @@ The files are under `./restore/data/staging/<source id>/`. Upload them back
 to Drive (drag them into the drive in the browser, or with
 [rclone](https://rclone.org) `copy`). Google Docs, Sheets and Slides come
 back as Office files; Drive converts them when they are opened.
+
+## Gmail
+
+```sh
+restic restore <snapshot> --target ./restore
+```
+
+Each user's mail is under `./restore/data/staging/<source id>/<address>/`:
+`messages/` holds each message as an `.eml` file, which mail programs open;
+`labels.json` names the labels each message had. To put messages back into
+a mailbox, copy them into it with a mail program connected to it over IMAP.
 
 ## S3 bucket
 

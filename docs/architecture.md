@@ -8,10 +8,11 @@ app server(s)                                   Backup
 │ backup agent (agent/) ───┼── HTTPS (out) ────►│        restic backup ────┼──► S3 bucket
 └──────────────────────────┘                    │ worker: schedules        │    (restic repository:
 Google Drive ◄── rclone (read-only) ────────────┤  Drive, S3, Personio,    │     encrypted, deduplicated,
-S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, self,  │     Object Lock)
-Personio API ◄── fetch (read-only) ─────────────┤  upkeep, alerts          │
+S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, Gmail, │     Object Lock)
+Personio API ◄── fetch (read-only) ─────────────┤  self, upkeep, alerts    │
 GitHub ◄──────── git (read-only) ───────────────┤                          │
 HubSpot API ◄─── fetch (read-only) ─────────────┤                          │
+Gmail API ◄───── fetch (read-only) ─────────────┤                          │
                                                 └─ PostgreSQL ─────────────┘
 ```
 
@@ -48,7 +49,7 @@ summary.
   comes from its schedule (a cron expression in `TZ`). The daily upkeep
   queues `self` and `maintenance`.
 - **Executing** (worker, one at a time): Google Drive, S3 bucket,
-  Personio, GitHub and HubSpot backups, `self`, and the upkeep. The upkeep starts only while no
+  Personio, GitHub, HubSpot and Gmail backups, `self`, and the upkeep. The upkeep starts only while no
   backup runs.
 - **App sources** wait for their agent. A queued run nobody picks up within
   2 hours fails.
@@ -119,7 +120,7 @@ backup.tar` and keeps an upload session in memory.
    that the agent could not produce the stream. No part or progress for 60
    minutes ends the upload.
 
-## Google Drive, S3 buckets, Personio, GitHub and HubSpot
+## Google Drive, S3 buckets, Personio, GitHub, HubSpot and Gmail
 
 Each is backed up through an outline (`sources/outline.ts`): the copy in
 `DATA_DIR/staging/<source id>` holds every file of the last snapshot with
@@ -133,8 +134,9 @@ ends):
 1. **Plan:** listed files that are new, changed (another version) or not as
    the manifest says on disk are downloaded; files neither listed nor kept
    (`keep`: their listing failed) leave the copy.
-2. **Parts:** the downloads are split into parts of half the free space (at
-   least 1 GB, at most 50,000 files). A changed file's empty version is
+2. **Parts:** the downloads, sorted by path (or in the listing's order:
+   `keepOrder`), are split into parts of half the free space (at least
+   1 GB, at most 50,000 files). A changed file's empty version is
    removed first, so a file there after the download holds its new content;
    when a download fails, the empty version comes back and the snapshot
    keeps the earlier version.
@@ -230,6 +232,31 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   the associations of one batch, handed on as soon as the records before
   them are complete. An
   object HubSpot refuses (403) is an error line, and its folders are kept.
+- **Gmail:** `sources/gmail.ts`, the Gmail API with a token per user: the
+  OAuth 2.0 JWT bearer grant, an assertion signed (RS256, `node:crypto`)
+  with the service account's key, `sub` the user and the scope
+  `gmail.readonly`; a token is kept until 5 minutes before it expires. Per
+  user, `messages.list` (500 a page, without spam and trash) lists the
+  messages, and `labels.list` with `messages.list` per label gives
+  `labels.json` (sorted, its version is its hash). A message's ID is its
+  version (messages never change); a list page that is not complete (no
+  messages while its estimate is not 0, a message without a valid ID, a
+  bad `nextPageToken`) fails that mailbox's listing. The listing takes
+  each mailbox's `labels.json` first, then the messages taking turns
+  between the mailboxes (the first of each, then the second, …), and the
+  outline keeps that order in its parts (`keepOrder`), so every part
+  downloads from all mailboxes at once. Messages are downloaded with
+  `format=raw`, at most 90 a minute per user (Gmail's quota: 6,000 units a
+  minute per user, 60 per download), 2 at a time per user and at most 8
+  in flight in all (a place is taken once the user's pace allows, and held
+  until the message is saved or discarded), checked to be non-empty
+  base64url, and saved with the time Gmail received them. 5xx are retried;
+  a rate limit (429, or 403 with a rate-limit reason) makes every request
+  of that user wait (`Retry-After`, if given), also after the last try. A
+  failure of the whole source stops the part's other downloads, also those
+  waiting for a place. A mailbox whose listing failed keeps its folder
+  (also when Google refuses the service account for that user); a refusal
+  of the key, or of every user, fails the run.
 
 ## The target
 

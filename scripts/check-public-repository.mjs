@@ -31,8 +31,12 @@ const PUBLIC_HOSTS = new Set([
   "api.github.com",
   "api.hubapi.com",
   "www.googleapis.com",
+  "oauth2.googleapis.com",
+  "gmail.googleapis.com",
   "console.cloud.google.com",
   "admin.google.com",
+  // Gmail's quota (docs/sources.md).
+  "developers.google.com",
   "console.hetzner.com",
   "hc-ping.com",
 ]);

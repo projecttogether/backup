@@ -2,10 +2,10 @@
 
 Backup is ProjectTogether's open-source backup app. It backs up an
 organization's vital data (apps with PostgreSQL and Docker volumes through
-the backup agent, Google Drive, Personio, S3 buckets) into one restic
-repository in S3-compatible storage. User documentation is in `docs/`;
-contributor setup is in `CONTRIBUTING.md`; how it works inside is in
-`docs/architecture.md`. The backup agent (Go) is in `agent/`, with its own
+the backup agent, Google Drive, Gmail, Personio, S3 buckets, GitHub,
+HubSpot) into one restic repository in S3-compatible storage. User
+documentation is in `docs/`; contributor setup is in `CONTRIBUTING.md`; how
+it works inside is in `docs/architecture.md`. The backup agent (Go) is in `agent/`, with its own
 `agent/AGENTS.md`.
 
 ## Stack
@@ -44,7 +44,8 @@ apps/server/src/
   target/          the bucket and repository (target.ts), the bucket's protection settings
   sources/         sources (service.ts; manage.ts: delete, test, back up now), schedules
                    and status, the agents' uploads
-                   (agent.ts), Google Drive and S3 buckets (rclone), Personio (API export)
+                   (agent.ts), Google Drive and S3 buckets (rclone), GitHub (git), Gmail,
+                   HubSpot and Personio (their APIs)
   runs/            runs: create, log, finish, cancel, end the runs a restart interrupted
   worker/          planning runs, executing them one at a time, the daily upkeep
   alerts/          email alerts and the heartbeat

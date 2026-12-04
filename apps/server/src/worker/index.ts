@@ -71,8 +71,9 @@ export function startHeartbeat(jobs: Scheduled[], touch: () => unknown): () => v
 }
 
 /**
- * The worker: plans runs from the schedules, executes Google Drive,
- * Personio and this app's own backups and the daily upkeep one at a time,
+ * The worker: plans runs from the schedules, executes the backups of
+ * Google Drive, Gmail, Personio, S3 buckets, GitHub, HubSpot and this app's
+ * own database and the daily upkeep one at a time,
  * ends agent jobs nobody picked up, and sends alerts and heartbeats.
  */
 export async function startWorker(): Promise<Stop> {
