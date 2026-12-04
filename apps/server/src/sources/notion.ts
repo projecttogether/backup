@@ -512,7 +512,7 @@ export function fileName(file: Pick<HostedFile, "key" | "name">): string {
   while (Buffer.byteLength(name) > 150) name = name.slice(0, -1);
   const ending = /\.[\p{L}\p{N}]{1,20}$/u.exec(file.name.trim())?.[0];
   if (ending && !name.endsWith(ending)) {
-    let stem = Array.from(name);
+    const stem = Array.from(name);
     while (stem.length + ending.length > 100 || Buffer.byteLength(stem.join("") + ending) > 150) stem.pop();
     name = `${stem.join("").trimEnd()}${ending}`;
   }
