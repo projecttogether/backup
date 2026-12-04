@@ -366,8 +366,11 @@ function isRollupCutOff(property: unknown, relationsCutOff: boolean): boolean {
   return relationsCutOff || (Array.isArray(rollup?.array) && rollup.array.length >= PAGE_VALUES);
 }
 
-/** A rollup's final result from the property endpoint: its calculation, with every value of a list. */
-function rollupResult(last: unknown, items: NotionObject[]): unknown {
+/**
+ * A rollup's final result from the property endpoint: its calculation, with
+ * every value of a list (shaped as in GET /v1/pages), or else `own`.
+ */
+function rollupResult(last: unknown, items: NotionObject[], own: unknown): unknown {
   const rollup = (last as { rollup?: unknown } | null)?.rollup as { type?: unknown } | null | undefined;
   if (
     !rollup ||
@@ -377,7 +380,10 @@ function rollupResult(last: unknown, items: NotionObject[]): unknown {
   ) {
     throw new IncompleteError("Notion did not finish a rollup's calculation");
   }
-  return rollup.type === "array" ? { ...rollup, array: items } : rollup;
+  // Notion cannot page show_unique, unique and median: keep the page's own (its relation is saved in full).
+  if (rollup.type === "unsupported") return own;
+  if (rollup.type !== "array") return rollup;
+  return { ...rollup, array: items.map(({ object: _object, id: _id, ...value }) => value) };
 }
 
 /** Reads the properties GET /v1/pages may have cut off in full, into the page. */
@@ -393,7 +399,7 @@ async function completeProperties(client: NotionClient, page: NotionObject) {
     const id = typeof value.id === "string" && value.id ? value.id : name;
     const { items, last } = await client.propertyItems(page.id, id);
     if (rollup) {
-      value.rollup = rollupResult(last, items);
+      value.rollup = rollupResult(last, items, value.rollup);
       continue;
     }
     value[value.type] = items.map((item) => item[value.type]);

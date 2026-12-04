@@ -706,11 +706,15 @@ describe("the Notion source", () => {
     Object.assign(fake.state.pages[A]!.properties!, {
       Count: { id: "cnt", type: "rollup", rollup: { type: "number", number: 25, function: "count" } },
       Names: { id: "nam", type: "rollup", rollup: { type: "array", array: [], function: "show_original" } },
+      Median: { id: "med", type: "rollup", rollup: { type: "number", number: 4, function: "median" } },
     });
     fake.state.properties[`${A}/cnt`] = related;
     fake.state.rollups[`${A}/cnt`] = { type: "number", number: 30, function: "count" };
     fake.state.properties[`${A}/nam`] = names;
     fake.state.rollups[`${A}/nam`] = { type: "array", array: [], function: "show_original" };
+    // Notion cannot page a median: the page's own value stays.
+    fake.state.properties[`${A}/med`] = [];
+    fake.state.rollups[`${A}/med`] = { type: "unsupported", unsupported: {}, function: "median" };
     // Without a relation cut off, the rollups are taken as they are.
     await outlineOf(fake).outline.list(new Map());
     expect(fake.calls.some((call) => call.includes("/properties/"))).toBe(false);
@@ -733,7 +737,16 @@ describe("the Notion source", () => {
     expect(properties!.Names).toEqual({
       id: "nam",
       type: "rollup",
-      rollup: { type: "array", array: names, function: "show_original" },
+      rollup: {
+        type: "array",
+        array: names.map(({ type, title }) => ({ type, title })),
+        function: "show_original",
+      },
+    });
+    expect(properties!.Median).toEqual({
+      id: "med",
+      type: "rollup",
+      rollup: { type: "number", number: 4, function: "median" },
     });
     expect(fake.calls).toContain(`GET /v1/pages/${A}/properties/cnt?page_size=100&start_cursor=28`);
 
