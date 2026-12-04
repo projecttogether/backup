@@ -50,9 +50,10 @@ list them. The backups do not hold these keys: keep a copy of the app's
 `.env` apart from its server, with the recovery kit.
 
 **Restarts.** A restart of Backup's `web` or of the agent during a backup
-ends the upload; a scheduled backup is then queued again, once, and the
-agent sends it again from the beginning at its next poll
-([Upgrades](deployment.md#upgrades)). Schedule an app's backup before the
+ends the upload; the backup is then queued again, and the agent sends it
+again from the beginning at its next poll
+([Upgrades](deployment.md#upgrades)). After a crash of either, only a
+scheduled backup is queued again, once. Schedule an app's backup before the
 times its own updates run database migrations: a fresh backup is the way
 back.
 

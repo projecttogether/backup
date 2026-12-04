@@ -456,10 +456,12 @@ job, the message is "The agent was stopped".
 - A job is handed out only while no maintenance (forget, prune, check) runs.
 - A job that is not picked up within 2 hours of its planned time fails. A
   job with no part (or progress report) for 60 minutes fails.
-- A scheduled job that a restart of the Backup app (or of the agent)
-  interrupted is queued again, once: the agent gets `410` for its next part,
-  goes back to polling, and a later poll hands out the same job (same id)
-  again.
+- A job that a restart of the Backup app or a stop of the agent (`/fail`
+  with "The agent was stopped") interrupted is queued again, each time; one
+  that the agent abandoned without that `/fail` (it polls while its upload
+  is open, as after a crash) is queued again once if it was scheduled. The
+  agent gets `410` for its next part, goes back to polling, and a later poll
+  hands out the same job (same id) again.
 - Each part goes into `restic backup --stdin --stdin-filename backup.tar`;
   the Backup app answers `204` only after restic took it. It closes restic's input
   only after `/complete` matched the totals, so no incomplete snapshot is

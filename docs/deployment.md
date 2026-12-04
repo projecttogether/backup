@@ -402,11 +402,14 @@ An upgrade pulls a newer image. In `/srv/backup`:
 
 The `migrate` service applies database migrations before `web` and `worker`
 start. An upgrade can happen at any time, also during a backup: `web` and
-`worker` stop their runs (restic removes its locks) and a scheduled backup
-that a restart interrupted is queued again after the restart, once. An
-agent's upload starts again from the beginning; restic's deduplication keeps
-that cheap. A backup an admin started by hand is not repeated: it fails, and
-**Back up now** starts it again.
+`worker` stop their runs (restic removes its locks) and queue them again, so
+the backups run after the restart; a deploy never fails a backup, also not
+one started with **Back up now**, however often it happens. An agent's
+upload starts again from the beginning; restic's deduplication keeps that
+cheap, and a large Google Drive, S3 bucket or other copy goes on from its
+last saved part. Only a process that ends without stopping its runs (a
+crash, or a stop that takes longer than `stop_grace_period`) queues a
+scheduled backup again once and fails the others.
 
 ## Builds and deploys
 

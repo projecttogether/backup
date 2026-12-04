@@ -74,8 +74,9 @@ export async function claimNextRun(db: Db): Promise<RunRow | null> {
  * their process. Run a single worker.
  *
  * - `restart`: when the worker starts, the process before it ended during
- *   them (a deploy, a crash). A scheduled run is queued again, once
- *   (endInterruptedRuns); others fail.
+ *   them without stopping them (a crash, a kill): a scheduled run is queued
+ *   again, once; others fail (endInterruptedRuns, `lost`). A worker that
+ *   stops (a deploy) queues its run again itself (executeRun).
  * - `lost_end`: before each claim, a run whose end the database did not
  *   take fails; it would otherwise run forever and hold back the upkeep and
  *   its source's next backups.
@@ -84,7 +85,7 @@ export async function failInterruptedRuns(db: Db, cause: "restart" | "lost_end")
   const localSources = db.select({ id: sources.id }).from(sources).where(inArray(sources.kind, LOCAL_KINDS));
   const workerRuns = sql`(${runs.kind} in ('self', 'maintenance') or (${runs.kind} = 'backup' and ${runs.sourceId} in ${localSources}))`;
   if (cause === "restart") {
-    const requeued = await endInterruptedRuns(db, workerRuns, "The worker restarted during the run");
+    const requeued = await endInterruptedRuns(db, workerRuns, "The worker restarted during the run", "lost");
     if (requeued.length > 0) logger.warn({ count: requeued.length }, "runs queued again after a restart");
     return;
   }
@@ -169,7 +170,7 @@ async function backupSelf(
 /**
  * Executes a claimed run to its end; an admin's cancellation stops it within
  * seconds. `stop` (the worker stops, as for a deploy) stops it too: restic
- * removes its locks, and a scheduled run is queued again, once.
+ * removes its locks, and the run is queued again, whatever its trigger.
  */
 export async function executeRun(db: Db, run: RunRow, stop?: AbortSignal) {
   const controller = new AbortController();
@@ -189,7 +190,12 @@ export async function executeRun(db: Db, run: RunRow, stop?: AbortSignal) {
     else outcome = await backupSource(db, run, repository, signal);
   } catch (error) {
     if (stop?.aborted && !controller.signal.aborted) {
-      const requeued = await endInterruptedRuns(db, eq(runs.id, run.id), "The worker stopped during the run");
+      const requeued = await endInterruptedRuns(
+        db,
+        eq(runs.id, run.id),
+        "The worker stopped during the run",
+        "stopped",
+      );
       logger.info({ runId: run.id, code: requeued.length > 0 ? "requeued" : "ended" }, "run interrupted");
       return;
     }

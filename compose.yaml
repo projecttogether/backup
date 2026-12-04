@@ -59,7 +59,7 @@ services:
     command: ["web"]
     restart: unless-stopped
     # A stop (an upgrade) ends the agents' uploads: restic gets the time to
-    # remove its locks, and a scheduled backup is queued again.
+    # remove its locks, and the backups are queued again.
     stop_grace_period: 1m
     depends_on:
       migrate:

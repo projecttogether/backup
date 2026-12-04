@@ -20,6 +20,7 @@ import {
   finishRun,
   isCancelRequested,
   lockClaims,
+  type Interruption,
 } from "../runs/service";
 import type { SourceRow } from "./service";
 
@@ -30,9 +31,8 @@ import type { SourceRow } from "./service";
  * Parts arrive in order; restic's input closes only after `complete`
  * matched the totals, so an interrupted stream never becomes a snapshot.
  * Run a single web process: sessions live in its memory. A restart of the
- * web process or of the agent ends the upload; a scheduled backup is then
- * queued again, once, and the agent picks it up at its next poll
- * (endInterruptedRuns).
+ * web process or of the agent ends the upload; the backup is then queued
+ * again (endInterruptedRuns), and the agent picks it up at its next poll.
  */
 
 /** No part or progress report for this long after pickup or the last part ends the upload. */
@@ -59,7 +59,7 @@ type Session = {
   queue: Promise<unknown>;
   /** After `complete`: restic writes the snapshot; settles when the run has ended. */
   saving: Promise<void> | null;
-  /** A restart ended the upload (interruptSession), which also ends its run. */
+  /** A restart ended the upload (interruptSession), which also ends its run or queues it again. */
   interrupted: boolean;
   /**
    * When this attempt was claimed (`Date.now()`, as the run's `startedAt`). A retry keeps the
@@ -103,11 +103,11 @@ async function abortSession(session: Session, status: "failed" | "cancelled", me
   logger.info({ runId: session.runId, sourceId: session.sourceId, status }, "agent upload ended");
 }
 
-/** Stops an upload that a restart interrupted: a scheduled backup is queued again, once. */
-async function interruptSession(session: Session, message: string) {
+/** Stops an upload that a restart interrupted; its run is queued again as `interruption` says. */
+async function interruptSession(session: Session, message: string, interruption: Interruption) {
   session.interrupted = true;
   await stopSession(session);
-  const requeued = await endInterruptedRuns(getDb(), eq(runs.id, session.runId), message);
+  const requeued = await endInterruptedRuns(getDb(), eq(runs.id, session.runId), message, interruption);
   logger.info(
     { runId: session.runId, sourceId: session.sourceId, code: requeued.length > 0 ? "requeued" : "ended" },
     "agent upload interrupted",
@@ -185,10 +185,11 @@ export async function poll(db: Db, source: SourceRow, report: AgentPoll): Promis
   // `backup-agent check` asks without taking a job; a stopping web process starts none.
   if (report.check || stopping) return answer;
   // An agent polls only when it is idle: an open upload of its source was abandoned (the
-  // agent restarted). A scheduled backup is queued again, and this poll hands it out.
+  // agent restarted without reporting a stop, as after a crash). A scheduled backup is queued
+  // again, once, and this poll hands it out.
   for (const session of [...sessions.values()]) {
     if (session.sourceId === source.id && !session.finishing) {
-      await interruptSession(session, "The agent restarted during the upload");
+      await interruptSession(session, "The agent restarted during the upload", "lost");
     }
   }
   const claimed = await claimJob(db, source.id);
@@ -360,13 +361,14 @@ export async function failJob(db: Db, source: SourceRow, runId: string, message:
   // A late `/fail` of an earlier attempt (it arrived before the retry started): the retry goes on.
   if (session && receivedAt < session.startedAt) return;
   // The agent was stopped, as for an update of the agent: a restart, not a failure of the backup.
+  // The backup is queued again, whatever its trigger.
   const stopped = message.trim() === AGENT_STOPPED_MESSAGE;
   const text = stopped
     ? "The agent stopped during the upload"
     : `The agent reported: ${message.trim() || "an unknown error"}`;
   if (session && session.sourceId === source.id) {
     if (session.finishing) return;
-    if (stopped) await interruptSession(session, text);
+    if (stopped) await interruptSession(session, text, "stopped");
     else await abortSession(session, "failed", text);
     return;
   }
@@ -378,7 +380,7 @@ export async function failJob(db: Db, source: SourceRow, runId: string, message:
     lte(runs.startedAt, new Date(receivedAt)),
   )!;
   if (stopped) {
-    await endInterruptedRuns(db, ofThisJob, text);
+    await endInterruptedRuns(db, ofThisJob, text, "stopped");
     return;
   }
   await db
@@ -389,8 +391,8 @@ export async function failJob(db: Db, source: SourceRow, runId: string, message:
 
 /**
  * Uploads that were running when this process started have no session any
- * more (the process before it ended without stopping them): a scheduled
- * backup is queued again, once.
+ * more (the process before it ended without stopping them, as after a
+ * crash): a scheduled backup is queued again, once.
  */
 export async function failOrphanedUploads(db: Db) {
   const appSources = db.select({ id: sources.id }).from(sources).where(eq(sources.kind, "app"));
@@ -398,6 +400,7 @@ export async function failOrphanedUploads(db: Db) {
     db,
     and(eq(runs.kind, "backup"), inArray(runs.sourceId, appSources))!,
     "The web process restarted during the upload",
+    "lost",
   );
   if (requeued.length > 0) logger.warn({ count: requeued.length }, "uploads queued again after a restart");
 }
@@ -405,7 +408,8 @@ export async function failOrphanedUploads(db: Db) {
 /**
  * Ends every open upload when the web process stops (a deploy): uploads that
  * completed get a little time to save their snapshot; the others stop, and
- * a scheduled backup is queued again, once, for the next web process.
+ * their backups are queued again, whatever their trigger, for the next web
+ * process.
  */
 export async function abortAllUploads(reason = "The web process stopped during the upload") {
   stopping = true;
@@ -416,7 +420,9 @@ export async function abortAllUploads(reason = "The web process stopped during t
     await Promise.race([Promise.allSettled(saving), grace]);
     clearTimeout(timer);
   }
-  await Promise.allSettled([...sessions.values()].map((session) => interruptSession(session, reason)));
+  await Promise.allSettled(
+    [...sessions.values()].map((session) => interruptSession(session, reason, "stopped")),
+  );
 }
 
 /** Checks open uploads for cancellations by admins (every few seconds, from the web process). */

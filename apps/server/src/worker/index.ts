@@ -79,7 +79,7 @@ export function startHeartbeat(jobs: Scheduled[], touch: () => unknown): () => v
 export async function startWorker(): Promise<Stop> {
   const db = getDb();
   await failInterruptedRuns(db, "restart");
-  // Stops the run that executes when the worker stops; a scheduled one is queued again.
+  // Stops the run that executes when the worker stops; it is queued again for the next worker.
   const stopping = new AbortController();
   const jobs = [
     every({ name: "plan", minutes: 0.5, firstDelayMs: 2_000, maxRunMinutes: 10 }, async () => {

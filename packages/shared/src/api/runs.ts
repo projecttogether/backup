@@ -33,7 +33,8 @@ export const FINISHED_RUN_STATUSES: RunStatus[] = ["succeeded", "warning", "fail
 
 /**
  * schedule; manual (an admin, "Back up now"); retry: a scheduled run that a
- * restart interrupted, queued again once.
+ * crash interrupted, queued again once. A run that a deploy stopped is
+ * queued again with its trigger as it was.
  */
 export const runTriggerSchema = z.enum(["schedule", "manual", "retry"]);
 
