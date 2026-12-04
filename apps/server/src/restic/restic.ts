@@ -628,11 +628,19 @@ export async function prune(repository: Repository, signal?: AbortSignal) {
   });
 }
 
-/** Checks the repository's structure, and with `readData` (e.g. "5%") reads and verifies that share of the data. */
+/** The pack files that `restic check` reports as listed in the index but missing from the bucket. */
+export function parseMissingPacks(output: string): string[] {
+  return [...new Set([...output.matchAll(/pack ([0-9a-f]{64}): does not exist/g)].map((match) => match[1]!))];
+}
+
+/**
+ * Checks the repository's structure, and with `readData` (e.g. "5%") reads and verifies that share of the data.
+ * `missingPacks`: the pack files the index lists but the bucket does not have.
+ */
 export async function checkRepository(
   repository: Repository,
   options: { readData?: string; signal?: AbortSignal } = {},
-): Promise<{ ok: boolean; message: string | null }> {
+): Promise<{ ok: boolean; message: string | null; missingPacks: string[] }> {
   const args = [
     "check",
     "--retry-lock",
@@ -640,8 +648,12 @@ export async function checkRepository(
     ...(options.readData ? [`--read-data-subset=${options.readData}`] : []),
   ];
   const result = await runRestic(repository, args, { signal: options.signal });
-  if (result.code === 0) return { ok: true, message: null };
-  return { ok: false, message: errorLine(result.stderr, `restic check exited with ${result.code}`) };
+  if (result.code === 0) return { ok: true, message: null, missingPacks: [] };
+  return {
+    ok: false,
+    message: errorLine(result.stderr, `restic check exited with ${result.code}`),
+    missingPacks: parseMissingPacks(`${result.stdout}\n${result.stderr}`),
+  };
 }
 
 /** The repository's size in the bucket (after deduplication and compression) and its snapshot count. */

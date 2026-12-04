@@ -13,6 +13,7 @@ import type { Actor } from "../auth/principal";
 import { initRepository, probeRepository, repositoryUrl, type Repository } from "../restic/restic";
 import { listSourceRows } from "../sources/service";
 import { readBucketProtection } from "./bucket";
+import type { RepositoryBucket } from "./objects";
 
 /** The target as stored (key `target`); secrets encrypted. */
 export type StoredTarget = {
@@ -81,6 +82,20 @@ export async function openRepository(db: DbOrTx): Promise<Repository> {
   const repository = repositoryOf(await readTarget(db));
   if (!repository) throw conflict("Set up the target and its repository first", "no_target");
   return repository;
+}
+
+/** The repository's bucket and folder, for S3 calls restic does not make (putting lost pack files back). */
+export async function openRepositoryBucket(db: DbOrTx): Promise<RepositoryBucket> {
+  const target = await readTarget(db);
+  if (!target) throw conflict("Set up the target and its repository first", "no_target");
+  return {
+    endpoint: target.endpoint,
+    region: target.region,
+    bucket: target.bucket,
+    prefix: target.prefix,
+    accessKeyId: target.accessKeyId,
+    secretAccessKey: decryptSecret(target.secretAccessKey),
+  };
 }
 
 export async function targetView(db: DbOrTx): Promise<Target> {

@@ -18,6 +18,10 @@ export async function writeSetting<T>(db: DbOrTx, key: string, value: T): Promis
     .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: sql`now()` } });
 }
 
+export async function deleteSetting(db: DbOrTx, key: string): Promise<void> {
+  await db.delete(settings).where(eq(settings.key, key));
+}
+
 /** Changes a stored value with `change` (null when there is none yet), with its row locked meanwhile. */
 export async function updateSetting<T>(
   db: DbOrTx,

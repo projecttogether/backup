@@ -247,6 +247,22 @@ structure (on Sundays it also reads and verifies a random 5% of the
 data), measures its size, and reads the bucket's protection
 settings again. A failed upkeep sends an alert.
 
+Two safeguards protect against a storage that leaves files out of its
+listing for a while (prune removes the data of every snapshot it does not
+see):
+
+- **Before removing anything**, the upkeep compares the bucket's listing
+  with the snapshots it knows of: the ones it listed after its last
+  retention and the ones backups saved since. While one is missing, it
+  skips retention and prune and fails with the snapshots' IDs. After 7 days
+  it removes data again (a snapshot missing that long was most likely
+  removed outside the app).
+- **When the check finds pack files missing**, the upkeep looks for their
+  earlier versions in the bucket (versioning, kept by Object Lock and the
+  lifecycle rule), puts back each version whose content matches the pack's
+  name (its SHA-256), and checks again. The run ends with a warning that
+  names how many it put back.
+
 ## Settings from the command line
 
 What admins set under **Settings → Target**, **Settings → Notifications**
