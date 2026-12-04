@@ -156,6 +156,21 @@ function retryAfter(response: Response, now: number): number | null {
   return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), 120_000) : null;
 }
 
+/**
+ * Waits for `promise`, or rejects as soon as `signal` stops. The promise goes
+ * on (a token request other downloads may share), its result unused.
+ */
+function untilStopped<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  promise.catch(() => undefined);
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
 const backoff = (attempt: number) => Math.min(60_000, 1000 * 2 ** (attempt - 1)) + Math.random() * 250;
 
 /**
@@ -432,7 +447,7 @@ export class GmailClient {
   private async call(pathAndQuery: string, as: Call): Promise<Answer> {
     for (let attempt = 0; ; attempt += 1) {
       as.signal?.throwIfAborted();
-      const token = await this.token(as.user);
+      const token = await untilStopped(this.token(as.user), as.signal);
       const answer = await this.send(
         `${API_URL}${pathAndQuery}`,
         { headers: { authorization: `Bearer ${token}`, accept: "application/json" } },

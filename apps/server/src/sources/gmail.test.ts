@@ -645,6 +645,38 @@ describe("Gmail", () => {
     expect(late).toBe(0);
   });
 
+  it("stops waiting for a token once an answer fails the whole source", async () => {
+    const clock = virtualClock();
+    const users = [ADA, GRACE];
+    const fake = fakeGmail({ mailboxes: mailboxes() });
+    let tokens = 0;
+    // Grace's token never comes: Google's token endpoint keeps failing. Ada's first download fails the source.
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const assertion = url.endsWith("/token")
+        ? new URLSearchParams(String(init?.body)).get("assertion")
+        : null;
+      if (assertion && claimsOf(assertion).sub === GRACE) {
+        tokens += 1;
+        return json({ error: "internal_failure" }, 503);
+      }
+      if (!url.includes("format=raw")) return fake.fetchImpl(input, init);
+      await clock.wait(1000);
+      return json(
+        { error: { code: 403, status: "PERMISSION_DENIED", details: [{ reason: "SERVICE_DISABLED" }] } },
+        403,
+      );
+    }) as typeof fetch;
+    const batch = users.map((user) => messageItem(user, "m1"));
+
+    await expect(outlineOf(users, fetchImpl, clock).fetch(batch, root)).rejects.toThrow(
+      "Enable the Gmail API in the service account's Google Cloud project",
+    );
+    // Not after the token's retries: the failure came at 1 s.
+    expect(clock.now()).toBeLessThan(2000);
+    expect(tokens).toBeGreaterThan(0);
+  });
+
   it("keeps a mailbox waiting after a rate limit, also when it was the last try", async () => {
     const clock = virtualClock();
     const fake = fakeGmail({ mailboxes: mailboxes() });
