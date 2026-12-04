@@ -1,6 +1,6 @@
-import { and, desc, eq, gt, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { DbOrTx } from "../db/client";
-import { runs, sources } from "../db/schema";
+import { runs, settings, sources } from "../db/schema";
 import { readSetting, updateSetting, writeSetting } from "../core/settings";
 import type { SnapshotInfo } from "../restic/restic";
 
@@ -53,9 +53,14 @@ export async function startListedSnapshots(db: DbOrTx, repositoryUrl: string): P
 
 /** Writes the record, unless one of another repository is stored: the target moved meanwhile. */
 async function writeRecord(db: DbOrTx, record: ListedSnapshots): Promise<void> {
-  await updateSetting<ListedSnapshots | null>(db, LISTED_SNAPSHOTS_KEY, (current) =>
-    !current || current.repository === record.repository ? record : current,
-  );
+  await db
+    .insert(settings)
+    .values({ key: LISTED_SNAPSHOTS_KEY, value: record })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value: record, updatedAt: sql`now()` },
+      setWhere: sql`${settings.value}->>'repository' = ${record.repository}`,
+    });
 }
 
 /** Stores a complete listing (taken right before prune); `at`: when the listing started. */

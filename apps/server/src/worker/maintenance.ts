@@ -155,7 +155,6 @@ export async function runMaintenance(
     // Again, right before prune: a snapshot may have dropped out of the listing meanwhile.
     await guardedPrune();
   }
-  if (hold) problems.push(hold);
   signal.throwIfAborted();
 
   const readData = isSunday(new Date()) ? WEEKLY_READ_DATA : null;
@@ -189,6 +188,8 @@ export async function runMaintenance(
     }
     signal.throwIfAborted();
   }
+  // After both prunes: the retry after putting packs back may be held too.
+  if (hold) problems.push(hold);
   if (pruneProblem) problems.push(pruneProblem);
   if (!check.ok) problems.push(`Integrity check: ${check.message ?? "failed"}`);
 
