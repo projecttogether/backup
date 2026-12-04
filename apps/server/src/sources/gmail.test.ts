@@ -266,7 +266,7 @@ describe("Gmail", () => {
 
   it("lists each mailbox's messages page by page, and its labels as one file", async () => {
     const fake = fakeGmail({ mailboxes: mailboxes() });
-    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map());
     expect(listing.warnings).toEqual([]);
     expect(listing.errors).toEqual([]);
     expect(listing.items.map((item) => item.path).sort()).toEqual([
@@ -301,7 +301,7 @@ describe("Gmail", () => {
     expect(labels.version).toBe(createHash("sha256").update(String(labels.content)).digest("hex"));
     expect(labels.size).toBe(Buffer.byteLength(String(labels.content)));
     expect(fake.calls.some((call) => /labelIds=(SPAM|TRASH|CATEGORY_SOCIAL)/.test(call))).toBe(false);
-    const again = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+    const again = await outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map());
     expect(again.items.find((item) => item.path === `${ADA}/labels.json`)!.version).toBe(labels.version);
 
     // One sign-in per user and run.
@@ -320,7 +320,7 @@ describe("Gmail", () => {
       g2: Buffer.from("Subject: Two\r\n\r\n"),
     };
     const outline = outlineOf([ADA, GRACE], fakeGmail({ mailboxes: boxes }).fetchImpl);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     // In the order of the users, whichever mailbox's listing ends first.
     expect(listing.items.map((item) => item.path)).toEqual([
       `${ADA}/labels.json`,
@@ -343,7 +343,7 @@ describe("Gmail", () => {
   it("keeps the folder of a mailbox it could not list, and fails when it could list none", async () => {
     const refused = { error: "invalid_grant", error_description: "Invalid email or User ID" };
     const fake = fakeGmail({ mailboxes: mailboxes(), refuse: { [GRACE]: refused } });
-    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([`${GRACE}: Not a user of the Workspace`]);
     expect(listing.warnings).toEqual([
       "1 mailbox could not be listed; the snapshot keeps their earlier backup",
@@ -357,7 +357,7 @@ describe("Gmail", () => {
 
     const none = fakeGmail({ mailboxes: mailboxes(), refuse: { [ADA]: refused, [GRACE]: refused } });
     // The run's error reaches the server's logs: no addresses in it.
-    await expect(outlineOf([ADA, GRACE], none.fetchImpl).list()).rejects.toThrow(
+    await expect(outlineOf([ADA, GRACE], none.fetchImpl).list(new Map())).rejects.toThrow(
       /^No mailbox could be listed: Not a user of the Workspace$/,
     );
   });
@@ -370,7 +370,7 @@ describe("Gmail", () => {
     const fake = fakeGmail({ mailboxes: mailboxes(), refuse: { [ADA]: missing, [GRACE]: missing } });
     const message =
       "Google refused the service account: allow its client ID the scope https://www.googleapis.com/auth/gmail.readonly under domain-wide delegation";
-    await expect(outlineOf([ADA, GRACE], fake.fetchImpl).list()).rejects.toThrow(message);
+    await expect(outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map())).rejects.toThrow(message);
     expect(await testGmail(source([ADA, GRACE]), { fetchImpl: fake.fetchImpl, wait })).toMatchObject({
       ok: false,
       message,
@@ -384,7 +384,7 @@ describe("Gmail", () => {
       error_description: "Client is unauthorized to retrieve access tokens using this method.",
     };
     const fake = fakeGmail({ mailboxes: mailboxes(), refuse: { [GRACE]: refused } });
-    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+    const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map());
     expect(listing.errors).toEqual([
       `${GRACE}: Google refused the service account for this user: not in the Workspace, or no delegation`,
     ]);
@@ -406,7 +406,7 @@ describe("Gmail", () => {
     ];
     for (const listPage of pages) {
       const fake = fakeGmail({ mailboxes: mailboxes(), listPage: { [ADA]: listPage } });
-      const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list();
+      const listing = await outlineOf([ADA, GRACE], fake.fetchImpl).list(new Map());
       expect(listing.errors).toEqual([`${ADA}: Gmail sent an unexpected answer to list messages`]);
       expect(listing.items.some((item) => item.path.startsWith(`${ADA}/`))).toBe(false);
       expect(listing.keep!(`${ADA}/messages/m1.eml`)).toBe(true);
@@ -416,7 +416,7 @@ describe("Gmail", () => {
   it("downloads messages as .eml files, waits when Gmail asks to, and reports messages gone", async () => {
     const fake = fakeGmail({ mailboxes: mailboxes(), throttle: ["m2"] });
     const outline = outlineOf([ADA, GRACE], fake.fetchImpl, virtualClock());
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     const wanted = listing.items.filter((item) => /m[12]\.eml$/.test(item.path));
     const gone = { path: `${ADA}/messages/m404.eml`, version: "m404", size: null, modTime: null };
     fake.calls.length = 0;

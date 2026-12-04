@@ -53,6 +53,8 @@ export type SourceFormValues = {
   token: SecretValue;
   // HubSpot
   accessToken: SecretValue;
+  // Notion
+  notionToken: SecretValue;
 };
 
 /** The retention fields, in the form's order. */
@@ -85,6 +87,7 @@ export function initialValues(source?: Source): SourceFormValues {
   const s3 = source?.kind === "s3_bucket" ? source.config : null;
   const github = source?.kind === "github" ? source.config : null;
   const hubspot = source?.kind === "hubspot" ? source.config : null;
+  const notion = source?.kind === "notion" ? source.config : null;
   return {
     name: source?.name ?? "",
     enabled: source?.enabled ?? true,
@@ -116,6 +119,7 @@ export function initialValues(source?: Source): SourceFormValues {
     repositories: github?.repositories.join("\n") ?? "",
     token: initialSecret(github?.tokenHint != null),
     accessToken: initialSecret(hubspot?.accessTokenHint != null),
+    notionToken: initialSecret(notion?.tokenHint != null),
   };
 }
 
@@ -219,6 +223,10 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
     const token = secretPayload(values.accessToken);
     return { ...base, kind, config: {}, secrets: token ? { accessToken: token } : {} };
   }
+  if (kind === "notion") {
+    const token = secretPayload(values.notionToken);
+    return { ...base, kind, config: {}, secrets: token ? { token } : {} };
+  }
   const secret = secretPayload(values.clientSecret);
   return {
     ...base,
@@ -253,6 +261,7 @@ export function sourceToInput(source: Source, changes: { enabled?: boolean } = {
     return { ...base, kind: "github", config: { repositories: source.config.repositories } };
   }
   if (source.kind === "hubspot") return { ...base, kind: "hubspot", config: {} };
+  if (source.kind === "notion") return { ...base, kind: "notion", config: {} };
   return {
     ...base,
     kind: "personio",

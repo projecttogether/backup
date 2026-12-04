@@ -120,7 +120,7 @@ describe("the Personio export", () => {
     };
     const fake = fakePersonio({ documents });
     const outline = outlineOf(fake.fetchImpl);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     expect(listing.warnings).toEqual([]);
     expect(listing.items.map((item) => item.path).sort()).toEqual(
       [
@@ -141,7 +141,8 @@ describe("the Personio export", () => {
     );
     // A list's version is its content's hash: an unchanged list is not saved again.
     expect(
-      (await outlineOf(fake.fetchImpl).list()).items.find((item) => item.path === "employees.csv")!.version,
+      (await outlineOf(fake.fetchImpl).list(new Map())).items.find((item) => item.path === "employees.csv")!
+        .version,
     ).toBe(csv.version);
     const contract = listing.items.find((item) => item.path.endsWith("101 Contract.pdf"))!;
     expect(contract).toMatchObject({ version: "8", size: 8, modTime: null });
@@ -156,7 +157,7 @@ describe("the Personio export", () => {
 
   it("goes on without documents when Personio refuses them, with a warning, and keeps their files", async () => {
     const fake = fakePersonio({ documents: {}, refuseDocs: true });
-    const listing = await outlineOf(fake.fetchImpl).list();
+    const listing = await outlineOf(fake.fetchImpl).list(new Map());
     expect(listing.items.some((item) => item.path === "employees.json")).toBe(true);
     expect(listing.warnings!.join(" ")).toMatch(/could not be read/);
     expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(true);
@@ -172,7 +173,7 @@ describe("the Personio export", () => {
             headers: { "content-type": "application/json" },
           })
         : fake.fetchImpl(input, init)) as typeof fetch;
-    const listing = await outlineOf(broken).list();
+    const listing = await outlineOf(broken).list(new Map());
     expect(listing.warnings!.join(" ")).toMatch(/could not be read/);
     expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(true);
     // Grace's list came: documents gone from it leave the copy.
@@ -181,7 +182,7 @@ describe("the Personio export", () => {
 
   it("leaves documents out when they are switched off", async () => {
     const fake = fakePersonio({ documents: { "7": [{ id: 101, name: "Contract.pdf", body: "contract" }] } });
-    const listing = await outlineOf(fake.fetchImpl, false).list();
+    const listing = await outlineOf(fake.fetchImpl, false).list(new Map());
     expect(listing.items.some((item) => item.path.startsWith("documents/"))).toBe(false);
     expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(false);
   });
@@ -189,7 +190,7 @@ describe("the Personio export", () => {
   it("reports a document Personio does not hand out, and fails when the credential is wrong", async () => {
     const fake = fakePersonio({ documents: { "7": [{ id: 101, name: "Contract.pdf", body: "contract" }] } });
     const outline = outlineOf(fake.fetchImpl);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     const contract = listing.items.find((item) => item.path.endsWith("101 Contract.pdf"))!;
     const missing = { ...contract, path: "documents/7 Lovelace, Ada/999 Gone.pdf" };
     expect(await outline.fetch([missing], root)).toEqual([
@@ -203,7 +204,7 @@ describe("the Personio export", () => {
         signal: new AbortController().signal,
         log: async () => undefined,
         fetchImpl: fake.fetchImpl,
-      }).list(),
+      }).list(new Map()),
     ).rejects.toThrow(/refused the client ID or secret/);
   });
 

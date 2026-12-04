@@ -26,6 +26,8 @@ import {
  *                 owners, pipelines and property definitions (a service key)
  *   gmail         the mailboxes of Google Workspace users (messages and
  *                 labels), through a service account with domain-wide delegation
+ *   notion        the pages and databases a Notion integration is connected to,
+ *                 with their blocks and files
  * Secrets (keys, client secrets) are write-only: the API answers with hints.
  */
 
@@ -37,6 +39,7 @@ export const SOURCE_KINDS = [
   "github",
   "hubspot",
   "gmail",
+  "notion",
 ] as const;
 export const sourceKindSchema = z.enum(SOURCE_KINDS);
 export type SourceKind = z.infer<typeof sourceKindSchema>;
@@ -247,6 +250,20 @@ export const hubspotConfigViewSchema = hubspotConfigSchema.extend({
   accessTokenHint: z.string().nullable(),
 });
 
+/* ---------- Notion ---------- */
+
+/**
+ * Nothing to set: Notion's API has no choice of teamspaces. The integration
+ * sees the pages it is connected to, and their children.
+ */
+export const notionConfigSchema = z.object({});
+export type NotionConfig = z.infer<typeof notionConfigSchema>;
+
+/** The internal integration's secret (ntn_…), with read access to content only. */
+export const notionSecretsInputSchema = z.object({ token: secretInput(500) });
+
+export const notionConfigViewSchema = notionConfigSchema.extend({ tokenHint: z.string().nullable() });
+
 /* ---------- Sources ---------- */
 
 /**
@@ -309,6 +326,7 @@ export const sourceSchema = z.discriminatedUnion("kind", [
   z.object({ ...sourceBase, kind: z.literal("github"), config: githubConfigViewSchema, agent: z.null() }),
   z.object({ ...sourceBase, kind: z.literal("hubspot"), config: hubspotConfigViewSchema, agent: z.null() }),
   z.object({ ...sourceBase, kind: z.literal("gmail"), config: gmailConfigViewSchema, agent: z.null() }),
+  z.object({ ...sourceBase, kind: z.literal("notion"), config: notionConfigViewSchema, agent: z.null() }),
 ]);
 export type Source = z.infer<typeof sourceSchema>;
 
@@ -361,6 +379,12 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
     config: gmailConfigSchema,
     secrets: serviceAccountSecretsInputSchema.default({}),
   }),
+  z.object({
+    ...inputBase,
+    kind: z.literal("notion"),
+    config: notionConfigSchema.default({}),
+    secrets: notionSecretsInputSchema.default({}),
+  }),
 ]);
 export type SourceInput = z.input<typeof sourceInputSchema>;
 export type ParsedSourceInput = z.output<typeof sourceInputSchema>;
@@ -405,4 +429,5 @@ export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
   github: "GitHub",
   hubspot: "HubSpot",
   gmail: "Gmail",
+  notion: "Notion",
 };

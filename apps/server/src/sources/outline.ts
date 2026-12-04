@@ -29,9 +29,9 @@ import {
 } from "../restic/restic";
 
 /*
- * The local copy of a Google Drive, S3 bucket, Personio or Gmail source is an
- * outline: every file of its last snapshot is there with its size and time,
- * but without its content (an empty, sparse file). Each run:
+ * The local copy of a Google Drive, S3 bucket, Personio, Gmail or Notion
+ * source is an outline: every file of its last snapshot is there with its
+ * size and time, but without its content (an empty, sparse file). Each run:
  *
  *   1. lists the source, and compares it with the manifest: the files of the
  *      last snapshot (the parent), each with its version, size and time;
@@ -84,8 +84,12 @@ export type Listing = {
 export type FetchFailure = { path: string | null; message: string };
 
 export type OutlineSource = {
-  /** What the source holds now; throws when it cannot say (a run never saves an outdated copy as current). */
-  list(): Promise<Listing>;
+  /**
+   * What the source holds now; throws when it cannot say (a run never saves an
+   * outdated copy as current). `previous`: each file of the last snapshot with
+   * its version, so that a source can skip reading what did not change.
+   */
+  list(previous: ReadonlyMap<string, string>): Promise<Listing>;
   /**
    * Downloads the items to `root`/path, each completely or not at all (a
    * temporary name first). Returns what failed; throws when the source
@@ -214,6 +218,13 @@ async function readManifest(sourceId: string): Promise<Manifest | null | "unread
   } catch {
     return "unreadable";
   }
+}
+
+/** Each file of the parent snapshot with its version, as the manifest lists them. */
+export function previousVersions(manifest: {
+  entries: ReadonlyMap<string, { version: string }>;
+}): ReadonlyMap<string, string> {
+  return new Map([...manifest.entries].map(([item, entry]) => [item, entry.version]));
 }
 
 /** Writes the manifest under a temporary name and renames it: a crash leaves the old one. */
@@ -447,7 +458,7 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
   // `entries` are those the copy still holds as they are there (empty, with their size and time).
   const entries = new Map(manifest.entries);
 
-  const listing = await options.source.list();
+  const listing = await options.source.list(previousVersions(manifest));
   signal.throwIfAborted();
   const warnings = [...(listing.warnings ?? [])];
   const errors = [...(listing.errors ?? [])];

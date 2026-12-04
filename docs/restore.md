@@ -10,8 +10,8 @@ On a source's page, each snapshot has a **Download** link:
 
 - **App (backup agent):** a tar file (`backup.tar` of the snapshot) with
   `manifest.json`, `db.dump` and `volumes/<name>/`.
-- **Google Drive, Personio, S3 bucket, GitHub, HubSpot, Gmail:** a zip file
-  of the copy at that time.
+- **Google Drive, Personio, S3 bucket, GitHub, HubSpot, Gmail, Notion:** a
+  zip file of the copy at that time.
 
 Every download is in the audit log.
 
@@ -166,6 +166,18 @@ example:
 jq -r '[.id, .properties.email, .properties.firstname, .properties.lastname] | @csv' \
   contacts/records-*.ndjson > contacts.csv
 ```
+
+## Notion
+
+```sh
+restic restore <snapshot> --target ./restore
+```
+
+`index.json` lists every page and database with its title and parent;
+`pages/<page id>/page.json` holds a page's properties and blocks (text
+is in each block's `rich_text`), `pages/<page id>/files/` its files, and
+`data-sources/` the columns of each database. Notion has no import of
+these files: take what you need from them, by hand or with Notion's API.
 
 ## This app (Backup)
 

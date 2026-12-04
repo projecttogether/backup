@@ -30,6 +30,7 @@ const PUBLIC_HOSTS = new Set([
   "api.personio.de",
   "api.github.com",
   "api.hubapi.com",
+  "api.notion.com",
   "www.googleapis.com",
   "oauth2.googleapis.com",
   "gmail.googleapis.com",

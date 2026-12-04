@@ -5,6 +5,7 @@ import {
   folderName,
   isSafePath,
   planParts,
+  previousVersions,
   removeOutline,
   stagingDir,
   type OutlineItem,
@@ -36,6 +37,17 @@ describe("the outline", () => {
     expect(isSafePath("a/./b")).toBe(false);
     expect(isSafePath("")).toBe(false);
     expect(isSafePath(`a/${"x".repeat(256)}`)).toBe(false);
+  });
+
+  it("hands the source each file of the last snapshot with its version", () => {
+    const entries = new Map([
+      ["a.json", { version: "v1", size: 2, mtime: 1 }],
+      ["b/c.pdf", { version: "v2", size: 9, mtime: 2 }],
+    ]);
+    expect([...previousVersions({ entries })]).toEqual([
+      ["a.json", "v1"],
+      ["b/c.pdf", "v2"],
+    ]);
   });
 
   it("splits downloads into parts by size; a larger file is a part of its own", () => {

@@ -8,6 +8,7 @@ import {
   gmailSource,
   hubspotSource,
   IDS,
+  notionSource,
   personioSource,
   s3Source,
   target,
@@ -286,6 +287,51 @@ describe("source form", () => {
       kind: "personio",
       config: { baseUrl: "https://api.personio.de", clientId: "papi-123", documents: false },
       secrets: { clientSecret: "new-secret" },
+    });
+  });
+
+  it("asks for a Notion integration's secret and says how to connect it", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      "POST /sources": { status: 201, body: { source: notionSource(), token: null } },
+    });
+    const user = userEvent.setup();
+    const { router } = renderPage(<NewSourcePage kind="notion" />);
+    await user.type(await screen.findByLabelText("Name"), "Wiki pages");
+    expect(screen.getByText(/the integration backs up the pages it is connected to/)).toBeVisible();
+    expect(screen.getByText(/••• → Connections → add the integration/)).toBeVisible();
+    const secret = screen.getByLabelText("Internal integration secret");
+    expect(secret).toHaveAttribute("type", "password");
+    await user.type(secret, "ntn_example");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
+    expect(requests(fetch, "POST /sources")[0]!.body).toEqual({
+      kind: "notion",
+      name: "Wiki pages",
+      enabled: true,
+      schedule: { type: "daily", time: "02:00" },
+      retention: { last: 0, hourly: 0, daily: 14, weekly: 8, monthly: 12, yearly: 0 },
+      config: {},
+      secrets: { token: "ntn_example" },
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.notion}`));
+  });
+
+  it("keeps a stored Notion secret unless it is replaced", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.notion}`]: { body: notionSource() },
+      [`PUT /sources/${IDS.notion}`]: { body: notionSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.notion} />);
+    expect(await screen.findByText("Stored (…c0de)")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.notion}`)).toHaveLength(1));
+    expect(requests(fetch, `PUT /sources/${IDS.notion}`)[0]!.body).toMatchObject({
+      kind: "notion",
+      config: {},
+      secrets: {},
     });
   });
 

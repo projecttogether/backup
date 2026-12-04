@@ -15,7 +15,7 @@ import { startWorker, type Stop } from "./worker";
  *   all      web app and worker (default, simplest deployment)
  *   web      web app, API and the agents' uploads
  *   worker   schedules, the backups of Google Drive, Gmail, Personio, S3 buckets,
- *            GitHub and HubSpot, upkeep, alerts
+ *            GitHub, HubSpot and Notion, upkeep, alerts
  *   migrate  apply database migrations, then exit
  */
 async function main() {

@@ -127,7 +127,7 @@ afterEach(async () => {
 
 describe("the GitHub source", () => {
   it("lists a bundle per repository, and one per wiki with pages", async () => {
-    const listing = await outlineOf(["acme/site", "acme/tools", "acme/empty"]).list();
+    const listing = await outlineOf(["acme/site", "acme/tools", "acme/empty"]).list(new Map());
     expect(listing.items.map((item) => item.path).sort()).toEqual([
       "acme/site.bundle",
       "acme/site.wiki.bundle",
@@ -146,7 +146,10 @@ describe("the GitHub source", () => {
   it("changes a repository's version only when its refs change", async () => {
     const versions = async () =>
       Object.fromEntries(
-        (await outlineOf(["acme/site", "acme/tools"]).list()).items.map((item) => [item.path, item.version]),
+        (await outlineOf(["acme/site", "acme/tools"]).list(new Map())).items.map((item) => [
+          item.path,
+          item.version,
+        ]),
       );
     const before = await versions();
     expect(await versions()).toEqual(before);
@@ -170,7 +173,7 @@ describe("the GitHub source", () => {
 
   it("bundles every branch and tag into the copy, which git clone restores", async () => {
     const outline = outlineOf(["acme/site"]);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     expect(await outline.fetch(listing.items, root)).toEqual([]);
 
     // Only the requested files are in the copy; the clones are gone.
@@ -200,7 +203,7 @@ describe("the GitHub source", () => {
   });
 
   it("keeps a repository it cannot list, and fails when it can list none", async () => {
-    const listing = await outlineOf(["acme/site", "acme/gone"]).list();
+    const listing = await outlineOf(["acme/site", "acme/gone"]).list(new Map());
     expect(listing.items.map((item) => item.path)).toContain("acme/site.bundle");
     expect(listing.errors).toEqual(["acme/gone: not found, or the token may not read it"]);
     expect(listing.warnings).toEqual([
@@ -210,7 +213,7 @@ describe("the GitHub source", () => {
     expect(listing.keep!("acme/gone.wiki.bundle")).toBe(true);
     expect(listing.keep!("acme/site.bundle")).toBe(false);
 
-    await expect(outlineOf(["acme/gone", "acme/lost"]).list()).rejects.toThrow(
+    await expect(outlineOf(["acme/gone", "acme/lost"]).list(new Map())).rejects.toThrow(
       "GitHub refused every repository: acme/gone: not found, or the token may not read it (and 1 more)",
     );
   });
@@ -230,7 +233,7 @@ describe("the GitHub source", () => {
     expect(sh(["ls-remote", bare])).toContain("\trefs/pull/1/merge\n");
 
     const outline = outlineOf(["acme/pulls"]);
-    expect(await outline.fetch((await outline.list()).items, root)).toEqual([]);
+    expect(await outline.fetch((await outline.list(new Map())).items, root)).toEqual([]);
     const refs = sh(["ls-remote", path.join(root, "acme/pulls.bundle")]);
     expect(refs).toContain("\trefs/heads/main\n");
     expect(refs).toContain("\trefs/pull/1/head\n");
@@ -239,7 +242,7 @@ describe("the GitHub source", () => {
 
   it("keeps a wiki the last snapshot holds once GitHub no longer finds it", async () => {
     // acme/tools has no wiki: one never backed up is no wiki.
-    const never = await outlineOf(["acme/tools"]).list();
+    const never = await outlineOf(["acme/tools"]).list(new Map());
     expect(never.warnings).toEqual([]);
     expect(never.keep!("acme/tools.wiki.bundle")).toBe(false);
 
@@ -248,7 +251,7 @@ describe("the GitHub source", () => {
     await mkdir(path.dirname(placeholder), { recursive: true });
     await writeFile(placeholder, "");
     try {
-      const listing = await outlineOf(["acme/tools"]).list();
+      const listing = await outlineOf(["acme/tools"]).list(new Map());
       expect(listing.items.map((item) => item.path)).toEqual(["acme/tools.bundle"]);
       expect(listing.keep!("acme/tools.wiki.bundle")).toBe(true);
       expect(listing.keep!("acme/tools.bundle")).toBe(false);
@@ -263,7 +266,7 @@ describe("the GitHub source", () => {
 
   it("gives each bundle of unknown size a part of its own", async () => {
     const outline = outlineOf(["acme/site", "acme/tools"]);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     expect(listing.items.map((item) => item.size)).toEqual([null, null, null]);
     // Even the smallest part the backup plans (1 GB) takes one of them only.
     expect(planParts(listing.items, 1e9, outline).map((part) => part.length)).toEqual([1, 1, 1]);
@@ -297,7 +300,7 @@ describe("the GitHub source", () => {
 
   it("reports a clone that fails for its file, and leaves nothing in the copy", async () => {
     const outline = outlineOf(["acme/tools"]);
-    const listing = await outline.list();
+    const listing = await outline.list(new Map());
     const bare = path.join(base, "acme/tools.git");
     await rename(bare, `${bare}.away`);
     try {
@@ -313,7 +316,7 @@ describe("the GitHub source", () => {
 
   it("gives git the token only in its environment, and none of the app's", async () => {
     const outline = outlineOf(["acme/site"]);
-    await outline.fetch((await outline.list()).items, root);
+    await outline.fetch((await outline.list(new Map())).items, root);
     const calls = vi.mocked(spawn).mock.calls as unknown as [
       string,
       string[],
@@ -350,7 +353,7 @@ describe("the GitHub source", () => {
         : new Response("{}", { status: 404 });
     }) as typeof fetch;
     const api = { api: "https://api.github.test", fetchImpl };
-    const listing = await outlineOf(["acme/site", "acme/tools"], api).list();
+    const listing = await outlineOf(["acme/site", "acme/tools"], api).list(new Map());
     expect(listing.items.find((item) => item.path === "acme/site.bundle")!.size).toBe(120 * 1024);
     expect(listing.items.find((item) => item.path === "acme/tools.bundle")!.size).toBeNull();
     expect(requests.sort()).toEqual([

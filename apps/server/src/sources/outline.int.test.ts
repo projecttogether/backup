@@ -27,10 +27,13 @@ import {
 /** A source in memory: its files, what it was asked to download, and which downloads fail. */
 function fakeSource(files: Record<string, { content: string; time: string }>) {
   const fetched: string[][] = [];
+  /** What each listing was told the last snapshot holds. */
+  const previous: Map<string, string>[] = [];
   const failing = new Set<string>();
   let extra: Partial<Listing> = {};
   const source: OutlineSource = {
-    async list() {
+    async list(last) {
+      previous.push(new Map(last));
       const items: OutlineItem[] = Object.entries(files).map(([file, { content, time }]) => ({
         path: file,
         version: `${content.length}|${time}`,
@@ -58,6 +61,7 @@ function fakeSource(files: Record<string, { content: string; time: string }>) {
   return {
     source,
     fetched,
+    previous,
     failing,
     setExtra: (value: Partial<Listing>) => {
       extra = value;
@@ -128,6 +132,13 @@ describe("backups through an outline, with the real restic", () => {
 
     // Nothing changed: nothing is downloaded, and the snapshot takes the files from the last one.
     const second = await run(fake.source);
+    expect(fake.previous[0]).toEqual(new Map());
+    expect(fake.previous[1]).toEqual(
+      new Map([
+        ["a.txt", "10|2026-11-01T10:00:00.123Z"],
+        ["folder/b.txt", "6|2026-11-01T11:00:00Z"],
+      ]),
+    );
     expect(fake.fetched).toHaveLength(1);
     expect(await contentOf(second.snapshotId, "a.txt")).toBe("first file");
     expect(await contentOf(second.snapshotId, "folder/b.txt")).toBe("second");

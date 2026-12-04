@@ -9,10 +9,11 @@ app server(s)                                   Backup
 └──────────────────────────┘                    │ worker: schedules        │    (restic repository:
 Google Drive ◄── rclone (read-only) ────────────┤  Drive, S3, Personio,    │     encrypted, deduplicated,
 S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, Gmail, │     Object Lock)
-Personio API ◄── fetch (read-only) ─────────────┤  self, upkeep, alerts    │
-GitHub ◄──────── git (read-only) ───────────────┤                          │
+Personio API ◄── fetch (read-only) ─────────────┤  Notion, self, upkeep,   │
+GitHub ◄──────── git (read-only) ───────────────┤  alerts                  │
 HubSpot API ◄─── fetch (read-only) ─────────────┤                          │
 Gmail API ◄───── fetch (read-only) ─────────────┤                          │
+Notion API ◄──── fetch (read-only) ─────────────┤                          │
                                                 └─ PostgreSQL ─────────────┘
 ```
 
@@ -49,8 +50,8 @@ summary.
   comes from its schedule (a cron expression in `TZ`). The daily upkeep
   queues `self` and `maintenance`.
 - **Executing** (worker, one at a time): Google Drive, S3 bucket,
-  Personio, GitHub, HubSpot and Gmail backups, `self`, and the upkeep. The upkeep starts only while no
-  backup runs.
+  Personio, GitHub, HubSpot, Gmail and Notion backups, `self`, and the
+  upkeep. The upkeep starts only while no backup runs.
 - **App sources** wait for their agent. A queued run nobody picks up within
   2 hours fails.
 - **Cancelling** a queued run ends it at once; a running one stops within
@@ -120,16 +121,16 @@ backup.tar` and keeps an upload session in memory.
    that the agent could not produce the stream. No part or progress for 60
    minutes ends the upload.
 
-## Google Drive, S3 buckets, Personio, GitHub, HubSpot and Gmail
+## Google Drive, S3 buckets, Personio, GitHub, HubSpot, Gmail and Notion
 
 Each is backed up through an outline (`sources/outline.ts`): the copy in
 `DATA_DIR/staging/<source id>` holds every file of the last snapshot with
 its size and time but without content (sparse), and the manifest in
 `DATA_DIR/outline/<source id>` lists them with their version (size and
 time, or a hash) and the snapshot they are in (the parent). A source lists
-what it holds (`list`) and downloads what it is given (`fetch`); the
-outline does the rest (and calls the source's `close` when the backup
-ends):
+what it holds (`list`, given each file of the parent with its version) and
+downloads what it is given (`fetch`); the outline does the rest (and calls
+the source's `close` when the backup ends):
 
 1. **Plan:** listed files that are new, changed (another version) or not as
    the manifest says on disk are downloaded; files neither listed nor kept
@@ -257,6 +258,29 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   waiting for a place. A mailbox whose listing failed keeps its folder
   (also when Google refuses the service account for that user); a refusal
   of the key, or of every user, fails the run.
+- **Notion:** `sources/notion.ts`, with `Notion-Version: 2026-12-01`, at
+  most about three requests per second, retries on 429 (as `Retry-After`
+  says) and 5xx. Search lists pages and data sources, but not every page:
+  each data source's rows are queried, and child pages and databases are
+  found in blocks. A list that says it goes on without a new cursor fails
+  (search: the run); a query that stops at Notion's 10,000 rows is an
+  error. A page's version (of its `page.json`) is its `last_edited_time`,
+  the list of its files with theirs (their place in Notion's storage,
+  without the signature), and its child pages and databases: when the
+  parent holds that edit time, the page is listed from the version alone,
+  without a request; a file whose download failed is listed again, and its
+  children are asked for again. A changed page is read while listing
+  (`GET /v1/pages`, properties Notion cut off at 25 values in full, the
+  rollups over them to their final result, its blocks recursively) into a spool beside the copy, which `fetch` moves
+  into the copy and `close` removes; an edit time less than three minutes
+  old (Notion rounds them to the minute) is marked, so the next run reads
+  the page again. A data source's version is the hash of its content
+  without signed addresses. `fetch` asks for each file's block or page
+  again for a fresh address, and downloads it without the token and
+  without a trace span. Pages of the parent that nothing else lists are
+  asked for by ID (404: gone). A page that cannot be read completely, or a
+  data source whose rows cannot all be listed, keeps its folder (also its
+  columns).
 
 ## The target
 
