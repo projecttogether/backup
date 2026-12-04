@@ -580,9 +580,17 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
         continue;
       }
       const file = path.join(root, item.path);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(`${file}.tmp-outline`, item.content);
-      await rename(`${file}.tmp-outline`, file);
+      try {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(`${file}.tmp-outline`, item.content);
+        await rename(`${file}.tmp-outline`, file);
+      } catch (error) {
+        // The file system's error names the path (an address, a person's name): the run's error
+        // and the logs get only its code (as its cause, the logs would show the path too).
+        const code = (error as NodeJS.ErrnoException).code;
+        // eslint-disable-next-line preserve-caught-error -- the cause names the path
+        throw new Error(`Could not write a file into the copy${code ? ` (${code})` : ""}`);
+      }
     }
     const failures = fetchable.length > 0 ? await options.source.fetch(fetchable, root) : [];
     signal.throwIfAborted();

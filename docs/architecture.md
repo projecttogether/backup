@@ -248,13 +248,15 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   downloads from all mailboxes at once. Messages are downloaded with
   `format=raw`, at most 90 a minute per user (Gmail's quota: 6,000 units a
   minute per user, 60 per download), 2 at a time per user and at most 8
-  answers in flight in all (a place is taken once the user's pace allows,
-  and held until the answer is read), checked to be non-empty base64url,
-  and saved with the time Gmail received them. 5xx are retried; a rate
-  limit (429, or 403 with a rate-limit reason) makes every request of that
-  user wait (`Retry-After`, if given). A mailbox whose listing failed keeps
-  its folder (also when Google refuses the service account for that user);
-  a refusal of the key, or of every user, fails the run.
+  in flight in all (a place is taken once the user's pace allows, and held
+  until the message is saved or discarded), checked to be non-empty
+  base64url, and saved with the time Gmail received them. 5xx are retried;
+  a rate limit (429, or 403 with a rate-limit reason) makes every request
+  of that user wait (`Retry-After`, if given), also after the last try. A
+  failure of the whole source stops the part's other downloads, also those
+  waiting for a place. A mailbox whose listing failed keeps its folder
+  (also when Google refuses the service account for that user); a refusal
+  of the key, or of every user, fails the run.
 
 ## The target
 

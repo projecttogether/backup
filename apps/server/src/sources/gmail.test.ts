@@ -1,13 +1,27 @@
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import type * as Fs from "node:fs/promises";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../core/crypto";
 import { GMAIL_SCOPE } from "@backup/shared/api/sources";
 import { GmailClient, gmailOutline, serviceAccountAssertion, testGmail } from "./gmail";
 import { planParts, type OutlineItem } from "./outline";
 import type { ServiceAccountKey, SourceRow } from "./service";
+
+/** Wraps the saving of files (tests make it slow); null: as it is. */
+const disk = vi.hoisted(() => ({
+  write: null as ((file: string, write: () => Promise<void>) => Promise<void>) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof Fs>();
+  return {
+    ...fs,
+    writeFile: (...args: Parameters<typeof fs.writeFile>) =>
+      disk.write ? disk.write(String(args[0]), () => fs.writeFile(...args)) : fs.writeFile(...args),
+  };
+});
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -202,6 +216,7 @@ describe("Gmail", () => {
     waits.length = 0;
   });
   afterEach(async () => {
+    disk.write = null;
     await rm(root, { recursive: true, force: true });
   });
 
@@ -552,6 +567,107 @@ describe("Gmail", () => {
     }
   });
 
+  it("holds at most 8 messages at a time, from the request until saved", async () => {
+    const clock = virtualClock();
+    const users = Array.from({ length: 8 }, (_, index) => `user${index}@example.org`);
+    const boxes = Object.fromEntries(
+      users.map((user): [string, Mailbox] => [
+        user,
+        {
+          messages: Object.fromEntries(
+            ["m1", "m2", "m3"].map((id) => [id, Buffer.from(`Subject: ${id}\r\n\r\n`)]),
+          ),
+          labels: [],
+        },
+      ]),
+    );
+    const fake = fakeGmail({ mailboxes: boxes });
+    // Messages requested and not yet saved.
+    let held = 0;
+    let most = 0;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("format=raw")) most = Math.max(most, (held += 1));
+      return fake.fetchImpl(input, init);
+    }) as typeof fetch;
+    // A slow disk: each message takes a second to write; Gmail answers at once.
+    disk.write = async (_file, write) => {
+      await clock.wait(1000);
+      await write();
+      held -= 1;
+    };
+    const batch = users.flatMap((user) => ["m1", "m2", "m3"].map((id) => messageItem(user, id)));
+
+    expect(await outlineOf(users, fetchImpl, clock).fetch(batch, root)).toEqual([]);
+    for (const user of users) expect(await readdir(path.join(root, user, "messages"))).toHaveLength(3);
+    expect(most).toBe(8);
+  });
+
+  it("sends no further download once an answer fails the whole source", async () => {
+    const clock = virtualClock();
+    const users = Array.from({ length: 16 }, (_, index) => `user${index}@example.org`);
+    const boxes = Object.fromEntries(
+      users.map((user): [string, Mailbox] => [
+        user,
+        {
+          messages: Object.fromEntries(
+            ["m1", "m2", "m3"].map((id) => [id, Buffer.from(`Subject: ${id}\r\n\r\n`)]),
+          ),
+          labels: [],
+        },
+      ]),
+    );
+    const fake = fakeGmail({ mailboxes: boxes });
+    let answered = false;
+    let sent = 0;
+    let late = 0;
+    // Each answer takes a second; the first is a refusal of the whole source.
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes("format=raw")) return fake.fetchImpl(input, init);
+      if (answered) late += 1;
+      const first = (sent += 1) === 1;
+      await clock.wait(1000);
+      if (first) {
+        answered = true;
+        return json(
+          { error: { code: 403, status: "PERMISSION_DENIED", details: [{ reason: "SERVICE_DISABLED" }] } },
+          403,
+        );
+      }
+      return fake.fetchImpl(input, init);
+    }) as typeof fetch;
+    const batch = users.flatMap((user) => ["m1", "m2", "m3"].map((id) => messageItem(user, id)));
+
+    await expect(outlineOf(users, fetchImpl, clock).fetch(batch, root)).rejects.toThrow(
+      "Enable the Gmail API in the service account's Google Cloud project",
+    );
+    // Only those already in flight (8 places); none of those waiting for a place.
+    expect(sent).toBe(8);
+    expect(late).toBe(0);
+  });
+
+  it("keeps a mailbox waiting after a rate limit, also when it was the last try", async () => {
+    const clock = virtualClock();
+    const fake = fakeGmail({ mailboxes: mailboxes() });
+    const sent: { route: string; at: number }[] = [];
+    // Gmail answers every request for the profile with a rate limit of 3 seconds.
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/token")) return fake.fetchImpl(input, init);
+      sent.push({ route: url.pathname.split("/").pop()!, at: clock.now() });
+      if (url.pathname.endsWith("/profile")) {
+        return json({ error: { code: 429 } }, 429, { "retry-after": "3" });
+      }
+      return fake.fetchImpl(input, init);
+    }) as typeof fetch;
+    const client = new GmailClient(key, { fetchImpl, ...clock });
+
+    await expect(client.messagesTotal(ADA)).rejects.toThrow("Gmail answered HTTP 429 to read the mailbox");
+    await client.labels(ADA);
+    const profile = sent.filter((request) => request.route === "profile");
+    expect(profile).toHaveLength(6);
+    expect(sent.find((request) => request.route === "labels")!.at).toBe(profile.at(-1)!.at + 3000);
+  });
+
   it("saves nothing of a download that is not a whole message in base64url", async () => {
     const answers = {
       m1: { id: "m1", raw: "" },
@@ -561,6 +677,9 @@ describe("Gmail", () => {
       // One character holds no byte.
       m4: { id: "m4", raw: "A" },
       m5: { id: "m5" },
+      // 4n+1 characters cannot be base64url: Buffer.from would drop the last one ("hel").
+      m6: { id: "m6", raw: "aGVsb" },
+      m7: { id: "m7", raw: "aGVsb==" },
     };
     const fake = fakeGmail({ mailboxes: mailboxes(), answers });
     const failures = await outlineOf([ADA], fake.fetchImpl).fetch(

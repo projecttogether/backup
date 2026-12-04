@@ -358,10 +358,13 @@ Gmail limits how fast each user's mail can be read
 6,000 units a minute per user, 60 per message downloaded). Backup
 downloads the mailboxes of a source at the same time, each at most 90
 messages a minute, about 5,400 an hour: the largest mailbox sets how long a
-first backup takes, about 19 hours for 100,000 messages. Later runs
-download only new messages. The worker runs one backup at a time, so other
-sources wait during a long first backup; a run you cancel (**Cancel run**)
-goes on from its last part next time.
+first backup takes, about 19 hours for 100,000 messages. That holds while
+the 8 downloads Backup runs at a time keep every mailbox at its pace; with
+many mailboxes or slow answers, those 8 set the time for the whole source
+(at about a second per message, 8 at a time, about 28,800 messages an
+hour). Later runs download only new messages. The worker runs one backup
+at a time, so other sources wait during a long first backup; a run you
+cancel (**Cancel run**) goes on from its last part next time.
 
 **Privacy:** mail is personal data, also of the people who wrote it. Tell
 the users whose mail is backed up, and choose the retention with that in
