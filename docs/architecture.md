@@ -298,9 +298,12 @@ download.
 ## Alerts
 
 The worker compares each source's status with the last alert it sent
-(`sources.alert_state`): a new problem (failed, overdue) sends one email,
-the way back to OK another. The heartbeat URL is called every 15 minutes
-while there is no problem and the repository is ready.
+(`sources.alert_state`): a new problem (failed, overdue) sends one email
+and one Slack message (`alerts/slack.ts`, `chat.postMessage` with
+`SLACK_BOT_TOKEN` to the saved Slack ID), the way back to OK another. An
+alert counts as sent when one of them delivered it. The heartbeat URL is
+called every 15 minutes while there is no problem and the repository is
+ready.
 
 ## Access
 

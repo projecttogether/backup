@@ -40,6 +40,9 @@ const PUBLIC_HOSTS = new Set([
   "developers.google.com",
   "console.hetzner.com",
   "hc-ping.com",
+  // Slack alerts (apps/server/src/alerts/slack.ts) and its app settings.
+  "slack.com",
+  "api.slack.com",
 ]);
 /** Public endpoints of S3-compatible storage, as examples in the docs. */
 const PUBLIC_HOST_SUFFIXES = [".your-objectstorage.com"];

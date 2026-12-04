@@ -203,11 +203,39 @@ Under **Settings → Notifications**:
   or is overdue (no success for one and a half intervals), once when it works
   again, and when the daily upkeep fails. **Send test email** checks the
   settings.
+- **Slack:** the same alerts as a message in a channel, or to one member.
+  Admins enter only the **Slack ID**; the server's Slack app posts it
+  ([below](#slack)). **Send test message** checks it. An alert counts as
+  sent when email or Slack delivered it; when neither did, the worker tries
+  again a minute later.
 - **Heartbeat URL:** while every source is fine and the repository is
   ready, the worker calls this URL every 15 minutes. Create a check at a
   monitor (healthchecks.io, Uptime Kuma, Better Stack, …) with a period of
   15 minutes and a grace time of about an hour: it alerts when the calls
   stop, also when this app or its server is down.
+
+### Slack
+
+Once per installation, someone who may add apps to the Slack workspace:
+
+1. At [api.slack.com/apps](https://api.slack.com/apps), **Create New App**
+   → **From scratch**, e.g. named Backup, in the workspace.
+2. **OAuth & Permissions** → **Bot Token Scopes**: add `chat:write`. Then
+   **Install to Workspace**, and copy the **Bot User OAuth Token**
+   (`xoxb-…`).
+3. Set it as `SLACK_BOT_TOKEN` ([Configuration](configuration.md#alerts);
+   with the Deploy workflow, a secret of the environment `production`) and
+   restart, or deploy.
+
+Then an admin, under **Settings → Notifications → Slack**, enters the
+**Slack ID**:
+
+- A channel: its ID is at the bottom of the channel's details (`C…`).
+  Invite the app to the channel (`/invite @Backup`); a private channel
+  needs it too.
+- A member, for direct messages from the app: in the menu of their
+  profile, **Copy member ID** (`U…`). The app's **App Home** needs the
+  **Messages Tab** turned on.
 
 ## The daily upkeep
 
@@ -234,25 +262,25 @@ docker compose run --rm -T migrate cli settings list
 In a running container, the command is just `cli …`
 (`docker compose exec web cli settings list`).
 
-| Command                                                | What it does                                                                                                        |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `cli settings list [--json]`                           | Each setting and each source (with its ID): `set`, `not set` or `incomplete`, with hints such as `secret key …a1b2` |
-| `cli settings show <name> [--id <id>]`                 | The setting as JSON, as the page reads it: secrets only as hints. `sources` without `--id`: every source            |
-| `cli settings apply <name> [--id <id>]`                | Saves the JSON body on stdin, as the page's **Save** does; prints what `show` prints                                |
-| `cli settings remove sources --id <id>`                | Deletes a source; its snapshots stay. `--snapshots forget`: the next upkeep forgets them                            |
-| `cli settings test <name> [--id <id>]`                 | What the page's test button does                                                                                    |
-| `cli settings test notifications --email\|--heartbeat` | Sends a test email to the recipients, or calls the heartbeat URL                                                    |
-| `cli target initialize`                                | **Create repository**: `restic init` with a new password                                                            |
-| `cli target connect`                                   | **Connect to an existing repository** with the password in the body `{"password": "…"}`                             |
-| `cli target recovery-kit`                              | **Download recovery kit**, into a new private file (below): never onto a terminal                                   |
-| `cli target confirm-recovery-kit`                      | **I stored the recovery kit**                                                                                       |
-| `cli sources run <id>`                                 | **Back up now**                                                                                                     |
-| `cli tokens create agent --source <id>`                | **New token** of an app source: prints only the token                                                               |
-| `cli help`                                             | The commands and the setting names                                                                                  |
+| Command                                                         | What it does                                                                                                        |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `cli settings list [--json]`                                    | Each setting and each source (with its ID): `set`, `not set` or `incomplete`, with hints such as `secret key …a1b2` |
+| `cli settings show <name> [--id <id>]`                          | The setting as JSON, as the page reads it: secrets only as hints. `sources` without `--id`: every source            |
+| `cli settings apply <name> [--id <id>]`                         | Saves the JSON body on stdin, as the page's **Save** does; prints what `show` prints                                |
+| `cli settings remove sources --id <id>`                         | Deletes a source; its snapshots stay. `--snapshots forget`: the next upkeep forgets them                            |
+| `cli settings test <name> [--id <id>]`                          | What the page's test button does                                                                                    |
+| `cli settings test notifications --email\|--slack\|--heartbeat` | Sends a test email to the recipients or a test message to the Slack ID, or calls the heartbeat URL                  |
+| `cli target initialize`                                         | **Create repository**: `restic init` with a new password                                                            |
+| `cli target connect`                                            | **Connect to an existing repository** with the password in the body `{"password": "…"}`                             |
+| `cli target recovery-kit`                                       | **Download recovery kit**, into a new private file (below): never onto a terminal                                   |
+| `cli target confirm-recovery-kit`                               | **I stored the recovery kit**                                                                                       |
+| `cli sources run <id>`                                          | **Back up now**                                                                                                     |
+| `cli tokens create agent --source <id>`                         | **New token** of an app source: prints only the token                                                               |
+| `cli help`                                                      | The commands and the setting names                                                                                  |
 
 - The setting names: `target` (the bucket and its keys), `maintenance` (the
   time of the daily upkeep), `sources` (a list: one entry per source) and
-  `notifications` (alert emails and the heartbeat URL).
+  `notifications` (alert emails, the Slack ID and the heartbeat URL).
 - Secrets go only in the body on stdin, never in an argument (arguments show
   in `ps` and the shell history). Nothing prints a saved secret, except the
   recovery kit and a new agent token, which exist to be handed over.
@@ -303,8 +331,9 @@ store the kit offline and delete the file, and
 `none`). The heartbeat URL's path authorizes the pings, so it is a secret as
 on the page: `show` prints only its server as `heartbeatUrlHint`, a body
 without `heartbeatUrl` keeps the saved one, and `"heartbeatUrl": ""` turns the
-heartbeat off. Then `cli settings test notifications --email` and
-`--heartbeat`.
+heartbeat off. `slackId` is a Slack channel or member ID ([Slack](#slack)):
+`""` turns Slack alerts off, and a body without it keeps the saved one.
+Then `cli settings test notifications --email`, `--slack` and `--heartbeat`.
 
 ```json
 {
@@ -319,6 +348,7 @@ heartbeat off. Then `cli settings test notifications --email` and
     "recipients": ["it@example.org"]
   },
   "heartbeatUrl": "https://hc-ping.com/<check>",
+  "slackId": "C0123456789",
   "notifyRecovery": true
 }
 ```
@@ -431,7 +461,7 @@ The settings come from two places:
 
 | Kind      | Names                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Secrets   | `DEPLOY_SSH_KEY`, `OIDC_CLIENT_SECRET`, `SENTRY_DSN`                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Secrets   | `DEPLOY_SSH_KEY`, `OIDC_CLIENT_SECRET`, `SENTRY_DSN`, `SLACK_BOT_TOKEN`                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Variables | `DEPLOY_HOST`, `DEPLOY_KNOWN_HOSTS`, `APP_URL` (the environment's link only), `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_PROVIDER_NAME`, `OIDC_SCOPES`, `OIDC_PKCE`, `OIDC_GROUPS_CLAIM`, `OIDC_REQUIRE_EMAIL_VERIFIED`, `ADMIN_EMAILS`, `ADMIN_GROUPS`, `SESSION_HOURS`, `APP_NAME`, `AGENT_PART_MB`, `AGENT_POLL_SECONDS`, `RUN_HISTORY_DAYS`, `AUDIT_LOG_DAYS`, `LOG_LEVEL`, `DATABASE_POOL_SIZE`, `DATABASE_STATEMENT_TIMEOUT_SECONDS`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE` |
 
 The build reads one more secret, of the repository or the organization, not

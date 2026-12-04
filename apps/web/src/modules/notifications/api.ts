@@ -23,6 +23,11 @@ export function useTestEmail() {
   return useMutation({ mutationFn: () => api.post<TestResult>("/notifications/test-email") });
 }
 
+/** Posts a test message to the saved Slack ID, with the server's Slack app. */
+export function useTestSlack() {
+  return useMutation({ mutationFn: () => api.post<TestResult>("/notifications/test-slack") });
+}
+
 /** Calls the saved heartbeat URL once; the page then shows the call. */
 export function useTestHeartbeat() {
   const client = useQueryClient();

@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
+import { resetConfigForTests } from "../config";
 import { getDb } from "../db/client";
 import { runs, sources } from "../db/schema";
 import { createUser, request, resetDatabase, setUpTarget } from "../test/helpers";
@@ -20,6 +21,25 @@ async function mails(): Promise<{ Subject: string; To: { Address: string }[] }[]
   return ((await response.json()) as { messages: { Subject: string; To: { Address: string }[] }[] }).messages;
 }
 
+const SLACK_TOKEN = "xoxb-test-token";
+
+/**
+ * Slack's API, answered here with `answer`; every other request goes out.
+ * Returns what was posted to Slack.
+ */
+function fakeSlack(answer: () => { ok: boolean; error?: string }) {
+  const posted: { channel: string; text: string; authorization: string | null }[] = [];
+  const real = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith("https://slack.com/")) return real(input, init);
+    const body = JSON.parse(String(init?.body)) as { channel: string; text: string };
+    posted.push({ ...body, authorization: new Headers(init?.headers).get("authorization") });
+    return Response.json(answer());
+  });
+  return posted;
+}
+
 const email = {
   enabled: true,
   host: "localhost",
@@ -35,6 +55,110 @@ describe("alerts", () => {
   beforeEach(async () => {
     await resetDatabase();
     await fetch(`${MAILPIT}/api/v1/messages`, { method: "DELETE" });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env.SLACK_BOT_TOKEN;
+    resetConfigForTests();
+  });
+
+  it("posts alerts to the saved Slack ID, also when the email fails", async () => {
+    process.env.SLACK_BOT_TOKEN = SLACK_TOKEN;
+    resetConfigForTests();
+    let slackAnswer: { ok: boolean; error?: string } = { ok: true };
+    const posted = fakeSlack(() => slackAnswer);
+    const admin = await createUser();
+    const off = { email: { ...email, enabled: false }, heartbeatUrl: "", notifyRecovery: true };
+    const testSlack = async () =>
+      (await request("POST", "/api/v1/notifications/test-slack", { userId: admin.id, body: {} })).body;
+    const attention = async () =>
+      (
+        (await request("GET", "/api/v1/dashboard", { userId: admin.id })).body as {
+          attention: { message: string }[];
+        }
+      ).attention.map((item) => item.message);
+
+    const fresh = await request("GET", "/api/v1/notifications", { userId: admin.id });
+    expect(fresh.body).toMatchObject({ slackId: "", slackAvailable: true });
+    expect(await testSlack()).toEqual({ ok: false, message: "Save a Slack ID first" });
+    const refused = await request("PUT", "/api/v1/notifications", {
+      userId: admin.id,
+      body: { ...off, slackId: "#backups" },
+    });
+    expect(refused.status).toBe(422);
+    expect(JSON.stringify(refused.body)).toContain("Enter a Slack channel or member ID");
+    const saved = await request("PUT", "/api/v1/notifications", {
+      userId: admin.id,
+      body: { ...off, slackId: " c0123456789 " },
+    });
+    expect(saved.body).toMatchObject({ slackId: "C0123456789", slackAvailable: true });
+    expect((await attention()).join("\n")).not.toMatch(/Nobody hears|Slack alerts are off/);
+    // Left out, the saved ID stays.
+    const kept = await request("PUT", "/api/v1/notifications", { userId: admin.id, body: off });
+    expect(kept.body).toMatchObject({ slackId: "C0123456789" });
+
+    expect(await testSlack()).toEqual({ ok: true, message: "Sent. Check Slack." });
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ channel: "C0123456789", authorization: `Bearer ${SLACK_TOKEN}` });
+    expect(posted[0]!.text).toMatch(/^\*\[Backup\] Test message\*\n.+ sent this test/);
+    slackAnswer = { ok: false, error: "not_in_channel" };
+    expect(await testSlack()).toEqual({ ok: false, message: "Invite the Slack app to the channel first" });
+
+    const created = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: {
+        kind: "app",
+        name: "Tickets <prod>",
+        schedule: { type: "daily", time: "02:00" },
+        retention: DEFAULT_RETENTION,
+      },
+    });
+    const sourceId = created.body.source.id as string;
+    await getDb().insert(runs).values({
+      kind: "backup",
+      sourceId,
+      trigger: "schedule",
+      status: "failed",
+      finishedAt: new Date(),
+      error: "The agent reported: pg_dump failed",
+    });
+    // Slack refuses and email is off: nothing counts as sent.
+    await checkAlerts(getDb());
+    const [unsent] = await getDb().select().from(sources).where(eq(sources.id, sourceId));
+    expect(unsent!.alertState).toBeNull();
+
+    // The mail server is down, Slack takes it: sent, once.
+    slackAnswer = { ok: true };
+    posted.length = 0;
+    await request("PUT", "/api/v1/notifications", {
+      userId: admin.id,
+      body: { ...off, email: { ...email, port: 1 } },
+    });
+    await checkAlerts(getDb());
+    await checkAlerts(getDb());
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.text).toBe(
+      "*[Backup] Backup failed: Tickets &lt;prod&gt;*\nThe backup of Tickets &lt;prod&gt; failed.\n\n" +
+        `The agent reported: pg_dump failed\n\nSource: http://localhost:3000/sources/${sourceId}`,
+    );
+    const [alerted] = await getDb().select().from(sources).where(eq(sources.id, sourceId));
+    expect(alerted!.alertState).toBe("failed");
+    expect(await mails()).toEqual([]);
+
+    // Without a bot token on the server, nothing goes to Slack.
+    delete process.env.SLACK_BOT_TOKEN;
+    resetConfigForTests();
+    const without = await request("GET", "/api/v1/notifications", { userId: admin.id });
+    expect(without.body).toMatchObject({ slackId: "C0123456789", slackAvailable: false });
+    expect(await attention()).toContain(
+      "Slack alerts are off: this server has no Slack bot token (SLACK_BOT_TOKEN).",
+    );
+    expect(await testSlack()).toEqual({
+      ok: false,
+      message: "This server has no Slack bot token: set SLACK_BOT_TOKEN",
+    });
+    expect(posted).toHaveLength(1);
   });
 
   it("emails once when a backup fails, and when it works again", async () => {

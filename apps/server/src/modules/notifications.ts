@@ -3,7 +3,13 @@ import { notificationsInputSchema } from "@backup/shared/api/notifications";
 import { getDb } from "../db/client";
 import type { AppEnv } from "../http/env";
 import { jsonBody, requireAdmin } from "../http/middleware";
-import { notificationsView, saveNotifications, sendTestEmail, testHeartbeat } from "../alerts/notify";
+import {
+  notificationsView,
+  saveNotifications,
+  sendTestEmail,
+  sendTestSlack,
+  testHeartbeat,
+} from "../alerts/notify";
 
 const router = new Hono<AppEnv>();
 
@@ -23,6 +29,11 @@ router.put("/notifications", async (c) => {
 router.post("/notifications/test-email", async (c) => {
   const actor = requireAdmin(c);
   return c.json(await sendTestEmail(getDb(), actor));
+});
+
+router.post("/notifications/test-slack", async (c) => {
+  const actor = requireAdmin(c);
+  return c.json(await sendTestSlack(getDb(), actor));
 });
 
 router.post("/notifications/test-heartbeat", async (c) => {

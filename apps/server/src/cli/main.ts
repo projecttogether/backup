@@ -27,7 +27,7 @@ Settings:
                                                    sources without --id: add a source
   cli settings remove sources --id <id> [--snapshots keep|forget]
   cli settings test <name> [--id <id>]             what the page's test button does
-  cli settings test notifications --email|--heartbeat
+  cli settings test notifications --email|--slack|--heartbeat
 
 Target:
   cli target initialize                            create the restic repository, with a new password

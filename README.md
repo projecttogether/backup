@@ -40,7 +40,7 @@ as Hetzner Object Storage.
   keys and the repository password, so the plain restic command line
   restores everything even when this app is gone. In the app, each snapshot
   downloads as a tar or zip file.
-- **Alerts** by email when a backup fails or is overdue, and a heartbeat URL
+- **Alerts** by email and in Slack when a backup fails or is overdue, and a heartbeat URL
   for an outside monitor, which raises the alarm when the app itself stops.
 - **Admins only:** sign-in with any OpenID Connect provider, for the
   addresses in `ADMIN_EMAILS` or the groups in `ADMIN_GROUPS`. An audit log

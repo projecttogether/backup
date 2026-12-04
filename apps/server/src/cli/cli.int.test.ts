@@ -282,7 +282,7 @@ describe("cli settings … notifications", () => {
     expect((await cli(["settings", "show", "notifications"])).stdout).toBe(applied.stdout);
     expect((await cli(["settings", "list"])).stdout).toContain(
       "notifications  set         email on; server localhost:" +
-        `${SMTP_PORT}; from backups@example.org; 1 recipient; password …7f3a; no heartbeat\n`,
+        `${SMTP_PORT}; from backups@example.org; 1 recipient; password …7f3a; no Slack; no heartbeat\n`,
     );
     expect((await auditEntries("notifications.update"))[0]).toMatchObject({
       actorEmail: "operator",
@@ -331,6 +331,18 @@ describe("cli settings … notifications", () => {
     expect(await cli(["settings", "test", "notifications"])).toMatchObject({ code: 2 });
     expect(await cli(["settings", "test", "notifications", "--email", "--heartbeat"])).toMatchObject({
       code: 2,
+    });
+
+    // A Slack ID without a bot token on the server: saved, listed, and the test says why it cannot send.
+    await cli(["settings", "apply", "notifications"], {
+      email,
+      slackId: "C0123456789",
+      notifyRecovery: true,
+    });
+    expect((await cli(["settings", "list"])).stdout).toContain("; Slack C0123456789 (no SLACK_BOT_TOKEN); ");
+    expect(await cli(["settings", "test", "notifications", "--slack"])).toMatchObject({
+      code: 1,
+      stderr: "This server has no Slack bot token: set SLACK_BOT_TOKEN\n",
     });
   });
 

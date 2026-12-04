@@ -3,7 +3,8 @@ import { defineMessages } from "@/i18n";
 export const messages = defineMessages({
   en: {
     title: "Notifications",
-    description: "Alerts when a backup fails or is overdue, and a heartbeat for an outside monitor.",
+    description:
+      "Alerts by email and in Slack when a backup fails or is overdue, and a heartbeat for an outside monitor.",
     emailTitle: "Email",
     emailDescription: "Emails the recipients when a backup fails or is overdue, over your SMTP server.",
     emailEnabled: "Send alert emails",
@@ -20,8 +21,17 @@ export const messages = defineMessages({
     fromHint: "The sender's address, e.g. backups@example.org.",
     recipients: "Recipients",
     recipientsHint: "One email address per line.",
-    recovery: "Also email when a source is back to normal",
+    recovery: "Also alert when a source is back to normal",
     testEmail: "Send test email",
+    slackTitle: "Slack",
+    slackDescription:
+      "Posts the same alerts to a Slack channel, or sends them to one member, with this server's Slack app.",
+    slackUnavailable:
+      "This server has no Slack app yet: whoever runs it sets SLACK_BOT_TOKEN. Until then, nothing goes to Slack.",
+    slackId: "Slack ID",
+    slackIdHint:
+      "A channel ID (at the bottom of the channel's details) or a member ID (in the menu of their profile: Copy member ID). Invite the app to the channel. Empty: no Slack alerts.",
+    testSlack: "Send test message",
     heartbeatTitle: "Heartbeat",
     heartbeatDescription:
       "The worker calls this URL every 15 minutes while all backups are fine. Point a monitor such as healthchecks.io or Uptime Kuma at it, so it alerts you when the calls stop: when a backup fails, is overdue, or this app is down.",
