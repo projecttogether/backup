@@ -143,15 +143,15 @@ describe("GitHub backups through an outline, with the real git and restic", () =
     await publish("acme/site", "index.html");
     await publish("acme/tools", "tool.sh");
     await publish("acme/old", "old.txt");
+    await publish("acme/docs", "docs.md");
     const archived = new Set(["acme/old"]);
+    const hidden = new Set<string>();
     const fetchImpl = (async (input: string | URL | Request) => {
       const url = new URL(String(input));
       expect(url.pathname).toBe("/orgs/acme/repos");
-      const page = ["acme/site", "acme/tools", "acme/old"].map((name) => ({
-        full_name: name,
-        archived: archived.has(name),
-        size: 1,
-      }));
+      const page = ["acme/site", "acme/tools", "acme/old", "acme/docs"]
+        .filter((name) => !hidden.has(name))
+        .map((name) => ({ full_name: name, archived: archived.has(name), size: 1 }));
       return Response.json(url.searchParams.get("page") === "1" ? page : []);
     }) as typeof fetch;
     const organization = (): Setup => ({
@@ -165,7 +165,7 @@ describe("GitHub backups through an outline, with the real git and restic", () =
       );
 
     const first = await run(organization());
-    expect(first.log).toContain("Listing 2 active repositories of acme; 1 archived one is left out");
+    expect(first.log).toContain("Listing 3 active repositories of acme; 1 archived one is left out");
     expect(await bundleRefs(first.snapshotId, "acme/site.bundle")).toEqual(
       sh(["ls-remote", path.join(base, "acme/site.git")])
         .trim()
@@ -180,12 +180,22 @@ describe("GitHub backups through an outline, with the real git and restic", () =
 
     archived.add("acme/tools");
     const second = await run(organization());
-    expect(second.log).toContain("Listing 1 active repository of acme; 2 archived ones are left out");
+    expect(second.log).toContain("Listing 2 active repositories of acme; 2 archived ones are left out");
     // The copy is the snapshot's outline: the archived repository left it.
     expect(await copy("acme/tools.bundle")).toBe(false);
     expect(await bundleRefs(second.snapshotId, "acme/site.bundle")).toEqual(
       await bundleRefs(first.snapshotId, "acme/site.bundle"),
     );
     await expect(bundleRefs(second.snapshotId, "acme/tools.bundle")).rejects.toThrow();
+
+    // Out of the token's reach (or deleted) without being archived: it keeps its last backup.
+    hidden.add("acme/site");
+    const third = await run(organization());
+    expect(third.warnings).toContain(
+      "acme/site: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup",
+    );
+    expect(await bundleRefs(third.snapshotId, "acme/site.bundle")).toEqual(
+      await bundleRefs(first.snapshotId, "acme/site.bundle"),
+    );
   }, 120_000);
 });

@@ -14,6 +14,7 @@ describe("the GitHub source's repositories", () => {
     for (const organization of [
       "acme-labs",
       " https://github.com/acme-labs ",
+      "https://github.com/acme-labs/",
       "https://github.com/orgs/acme-labs/repositories",
     ]) {
       expect(githubConfigSchema.parse({ organization, repositories: ["acme/site"] })).toEqual({
@@ -30,6 +31,14 @@ describe("the GitHub source's repositories", () => {
       path: ["organization"],
       message: "Enter the organization's name as in its address, e.g. acme",
     });
+    // A repository's address is not the organization's: backing up all of it was not meant.
+    for (const organization of ["acme/site", "https://github.com/acme/site"]) {
+      expect(githubConfigSchema.safeParse({ organization }).error!.issues[0]).toMatchObject({
+        path: ["organization"],
+        message:
+          "Enter only the organization, e.g. acme. For single repositories, choose Selected repositories.",
+      });
+    }
     expect(githubConfigSchema.safeParse({ organization: null }).error!.issues[0]).toMatchObject({
       path: ["repositories"],
       message: "Add at least one repository",

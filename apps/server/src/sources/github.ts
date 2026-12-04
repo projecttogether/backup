@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { GITHUB_REPOSITORY, type GithubConfig, type SourceTest } from "@backup/shared/api/sources";
 import { config } from "../config";
@@ -206,8 +206,8 @@ async function repositoryBytes(
   }
 }
 
-/** The repositories to back up; for an organization, with the sizes its listing says and how many are archived. */
-type Selection = { repositories: string[]; sizes: Map<string, number>; archived: number };
+/** The repositories to back up; for an organization, with the sizes its listing says and the archived ones (in lowercase). */
+type Selection = { repositories: string[]; sizes: Map<string, number>; archived: Set<string> };
 
 /** A source saved before organizations names repositories only. */
 const configOf = (source: SourceRow) => {
@@ -223,7 +223,7 @@ export async function organizationRepositories(
   signal: AbortSignal,
 ): Promise<Selection> {
   if (!endpoints.api) throw new Error("GitHub's API is needed to list an organization's repositories");
-  const selection: Selection = { repositories: [], sizes: new Map(), archived: 0 };
+  const selection: Selection = { repositories: [], sizes: new Map(), archived: new Set() };
   for (let page = 1; ; page += 1) {
     if (page > MAX_PAGES) throw new Error(`${organization} has more than ${MAX_PAGES * 100} repositories`);
     const response = await api(
@@ -248,7 +248,7 @@ export async function organizationRepositories(
       const name = item?.full_name;
       if (typeof name !== "string" || !GITHUB_REPOSITORY.test(name)) continue;
       if (item.archived === true) {
-        selection.archived += 1;
+        selection.archived.add(name.toLowerCase());
         continue;
       }
       selection.repositories.push(name);
@@ -267,9 +267,29 @@ function selectRepositories(
   signal: AbortSignal,
 ): Promise<Selection> {
   if (config.organization === null) {
-    return Promise.resolve({ repositories: config.repositories, sizes: new Map(), archived: 0 });
+    return Promise.resolve({ repositories: config.repositories, sizes: new Map(), archived: new Set() });
   }
   return organizationRepositories(config.organization, token, endpoints, signal);
+}
+
+/**
+ * The organization's repositories that the last snapshot holds (their bundles in the copy) and that
+ * its listing no longer shows, not even as archived: deleted, moved, or out of the token's reach (a new
+ * token that waits for the organization's approval sees only public ones). They keep their last backup.
+ */
+async function unlisted(copy: string, organization: string, selection: Selection): Promise<string[]> {
+  const listed = new Set(selection.repositories.map((name) => name.toLowerCase()));
+  const found: string[] = [];
+  for (const owner of await readdir(copy, { withFileTypes: true }).catch(() => [])) {
+    if (!owner.isDirectory() || owner.name.toLowerCase() !== organization.toLowerCase()) continue;
+    for (const file of await readdir(path.join(copy, owner.name)).catch(() => [])) {
+      if (!file.endsWith(".bundle") || file.endsWith(".wiki.bundle")) continue;
+      const repository = `${owner.name}/${file.slice(0, -".bundle".length)}`;
+      const key = repository.toLowerCase();
+      if (!listed.has(key) && !selection.archived.has(key)) found.push(repository);
+    }
+  }
+  return found.sort();
 }
 
 /** Runs `work` for each item, `limit` at a time; the first error stops the rest from starting. */
@@ -359,7 +379,8 @@ export async function testGithub(
       freeBytes: null,
     };
   }
-  const { repositories, archived } = selection;
+  const { repositories } = selection;
+  const archived = selection.archived.size;
   if (repositories.length === 0) {
     return {
       ok: false,
@@ -388,7 +409,12 @@ export async function testGithub(
   const wikis = checked.filter((item) => item.wiki?.state === "refs" && item.wiki.lines.length > 0).length;
   const wikiFailures = checked.filter((item) => item.wiki?.state === "failed").length;
   const sizes = filled.map((item) => item.bytes).filter((bytes): bytes is number => bytes !== null);
+  const missing =
+    config.organization === null ? [] : await unlisted(stagingDir(source.id), config.organization, selection);
   const notes = [
+    missing.length > 0
+      ? `${plural(missing.length, "repository", "repositories")} of the last backup ${missing.length === 1 ? "is" : "are"} no longer listed for the token (${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ", …" : ""}); runs keep ${missing.length === 1 ? "its" : "their"} last backup`
+      : null,
     archived > 0
       ? `${plural(archived, "archived repository is", "archived repositories are")} left out`
       : null,
@@ -431,12 +457,9 @@ export function githubOutline(
     // each is a part of its own (planParts).
     unknownSize: Number.MAX_SAFE_INTEGER,
     async list() {
-      const { repositories, sizes, archived } = await selectRepositories(
-        config,
-        token,
-        endpoints,
-        options.signal,
-      );
+      const selection = await selectRepositories(config, token, endpoints, options.signal);
+      const { repositories, sizes } = selection;
+      const archived = selection.archived.size;
       if (config.organization !== null) {
         // None at all: fail rather than save a snapshot without the repositories.
         if (repositories.length === 0) throw new Error(`${config.organization} has no active repositories`);
@@ -491,6 +514,15 @@ export function githubOutline(
           kept.add(wikiPath(repository));
           warnings.push(
             `${repository}: the wiki is gone or can no longer be read; the snapshot keeps its last backup`,
+          );
+        }
+      }
+      if (config.organization !== null) {
+        for (const repository of await unlisted(copy, config.organization, selection)) {
+          kept.add(bundlePath(repository));
+          kept.add(wikiPath(repository));
+          warnings.push(
+            `${repository}: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup`,
           );
         }
       }

@@ -304,7 +304,10 @@ export const githubRepositorySchema = z.preprocess(
   }),
 );
 
-/** An organization by its name; its address (https://github.com/acme) becomes acme. */
+/**
+ * An organization by its name; its address (https://github.com/acme, or a page of it under
+ * https://github.com/orgs/acme/) becomes acme. A repository's is refused: it is not the organization.
+ */
 export const GITHUB_ORGANIZATION = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 
 export const githubOrganizationSchema = z.preprocess(
@@ -312,10 +315,15 @@ export const githubOrganizationSchema = z.preprocess(
     typeof value === "string"
       ? value
           .trim()
-          .replace(/^https:\/\/github\.com\/(orgs\/)?/i, "")
-          .replace(/\/.*$/, "")
+          .replace(/^https:\/\/github\.com\/orgs\/([^/]+)(\/.*)?$/i, "$1")
+          .replace(/^https:\/\/github\.com\/([^/]+)\/?$/i, "$1")
       : value,
-  z.string().regex(GITHUB_ORGANIZATION, "Enter the organization's name as in its address, e.g. acme"),
+  z.string().regex(GITHUB_ORGANIZATION, {
+    error: (issue) =>
+      String(issue.input).includes("/")
+        ? "Enter only the organization, e.g. acme. For single repositories, choose Selected repositories."
+        : "Enter the organization's name as in its address, e.g. acme",
+  }),
 );
 
 export const githubConfigSchema = z

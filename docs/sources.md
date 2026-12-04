@@ -217,8 +217,13 @@ pointers only.
      so a new one is backed up from the next run on. Archived repositories
      are left out: a repository that is archived later leaves the next
      snapshot, and older snapshots keep it until the retention forgets
-     them. When the organization has no active repository, or GitHub does
-     not list it, the run fails and saves nothing.
+     them. A repository that the list no longer shows without being
+     archived (deleted, moved to another owner, or out of the token's
+     reach) keeps its last backup: the run ends with a warning, and
+     **Test** names it. A new fine-grained token that waits for the
+     organization's approval sees only public repositories. When the
+     organization has no active repository, or GitHub does not list it,
+     the run fails and saves nothing.
    - **Selected repositories:** one per line as `owner/name` (at most 200;
      a pasted address such as `https://github.com/acme/website` works too).
 3. **Test** checks every repository and its wiki, and shows the size

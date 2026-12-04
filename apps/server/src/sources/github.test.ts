@@ -446,6 +446,39 @@ describe("the GitHub source", () => {
       });
     });
 
+    it("keeps a repository of the last backup that the listing no longer shows, unless it is archived", async () => {
+      // The copy holds the last snapshot's bundles (empty files).
+      const copy = stagingDir(SOURCE_ID);
+      await mkdir(path.join(copy, "acme"), { recursive: true });
+      for (const file of [
+        "acme/site.bundle",
+        "acme/private.bundle",
+        "acme/private.wiki.bundle",
+        "acme/old.bundle",
+      ]) {
+        await writeFile(path.join(copy, file), "");
+      }
+      try {
+        // A token that waits for the organization's approval sees only public repositories.
+        const { api } = organizationApi([
+          { full_name: "acme/site", archived: false, size: 1 },
+          { full_name: "acme/old", archived: true, size: 1 },
+        ]);
+        const listing = await organizationOutline("acme", api).list(new Map());
+        expect(listing.warnings).toContain(
+          "acme/private: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup",
+        );
+        expect(listing.keep!("acme/private.bundle")).toBe(true);
+        expect(listing.keep!("acme/private.wiki.bundle")).toBe(true);
+        expect(listing.keep!("acme/old.bundle")).toBe(false);
+        expect((await testGithub(sourceOf([], "acme"), endpoints(api))).message).toBe(
+          "GitHub answers: 1 repository and 1 wiki to back up. 1 repository of the last backup is no longer listed for the token (acme/private); runs keep its last backup; 1 archived repository is left out.",
+        );
+      } finally {
+        await rm(copy, { recursive: true, force: true });
+      }
+    });
+
     it("fails without saving when GitHub does not list the organization, or it has no active repository", async () => {
       const missing = organizationApi([]);
       expect(await testGithub(sourceOf([], "acme-other"), endpoints(missing.api))).toMatchObject({
