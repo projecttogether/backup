@@ -236,6 +236,23 @@ describe("source form", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.drive}`));
   });
 
+  it("backs up all shared drives of the user", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.drive}`]: { body: driveSource() },
+      [`PUT /sources/${IDS.drive}`]: { body: driveSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.drive} />);
+    await user.click(await screen.findByRole("radio", { name: "All shared drives" }));
+    expect(screen.queryByLabelText("Shared drive ID")).not.toBeInTheDocument();
+    expect(screen.getByText(/Every shared drive the user is a member of/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.drive}`)).toHaveLength(1));
+    const body = requests(fetch, `PUT /sources/${IDS.drive}`)[0]!.body as Record<string, unknown>;
+    expect(body.config).toEqual({ subject: "backup@example.org", scope: { type: "all_shared_drives" } });
+  });
+
   it("asks for the Personio settings, with a write-only secret", async () => {
     const fetch = stubApi({
       "GET /target": { body: target() },

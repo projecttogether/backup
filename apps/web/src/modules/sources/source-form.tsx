@@ -249,8 +249,14 @@ function DriveCard({ values, change, errors, source }: Part & { source?: Source 
               <RadioGroupItem id="scope-folders" value="folders" />
               <Label htmlFor="scope-folders">{t("scopeFolders")}</Label>
             </div>
+            <div className="flex items-center gap-2">
+              <RadioGroupItem id="scope-all-shared-drives" value="all_shared_drives" />
+              <Label htmlFor="scope-all-shared-drives">{t("scopeAllSharedDrives")}</Label>
+            </div>
           </RadioGroup>
-          {values.scopeType === "shared_drive" ? (
+          {values.scopeType === "all_shared_drives" ? (
+            <p className="text-muted-foreground text-sm">{t("allSharedDrivesHint")}</p>
+          ) : values.scopeType === "shared_drive" ? (
             <TextField
               id="drive-id"
               label={t("driveId")}

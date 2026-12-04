@@ -14,8 +14,9 @@ import {
  * Sources: what is backed up.
  *   app           an app with PostgreSQL and Docker volumes, through the backup agent
  *                 (database dump and volumes, one tar per snapshot)
- *   google_drive  a shared drive or folders of Google Workspace, through a
- *                 service account with domain-wide delegation (rclone)
+ *   google_drive  a shared drive, folders, or all shared drives of Google
+ *                 Workspace, through a service account with domain-wide
+ *                 delegation (rclone)
  *   personio      people with their attributes, and their documents
  *   s3_bucket     the objects of an S3-compatible bucket (or of a folder
  *                 in it), through a read-only key (rclone)
@@ -74,6 +75,8 @@ export const driveScopeSchema = z.discriminatedUnion("type", [
     type: z.literal("folders"),
     folders: z.array(driveFolderSchema).min(1, "Add at least one folder").max(50),
   }),
+  /** Every shared drive the user is a member of, each in its own folder; new ones join by themselves. */
+  z.object({ type: z.literal("all_shared_drives") }),
 ]);
 export type DriveScope = z.infer<typeof driveScopeSchema>;
 

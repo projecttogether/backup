@@ -170,7 +170,8 @@ downloaded again.
 - **Google Drive:** rclone with a remote defined in its environment
   (`RCLONE_CONFIG_GDRIVE_*`: service account key, `impersonate`, scope
   `drive.readonly`, shared drive or root folder, export formats). `rclone
-lsjson -R` per shared drive or folder lists it (Google Docs have no size
+lsjson -R` per shared drive or folder lists it (all shared drives: `rclone
+backend drives` lists the user's drives first; Google Docs have no size
   before their export; their time tells their changes); `rclone copy
 --files-from0 --no-check-dest` downloads a part (`sources/rclone.ts`).
   rclone lists control characters in names as their pictures (␊ for a line
