@@ -11,6 +11,7 @@ import { openRepository, readTarget } from "../target/target";
 import { queueForget } from "../worker/maintenance";
 import { testGithub } from "./github";
 import { testDrive } from "./google-drive";
+import { testHubSpot } from "./hubspot";
 import { removeOutline } from "./outline";
 import { testPersonio } from "./personio";
 import { testS3Bucket } from "./s3-bucket";
@@ -77,6 +78,7 @@ export async function testSource(db: DbOrTx, id: string): Promise<SourceTest> {
   if (row.kind === "personio") return testPersonio(row);
   if (row.kind === "s3_bucket") return testS3Bucket(row);
   if (row.kind === "github") return testGithub(row);
+  if (row.kind === "hubspot") return testHubSpot(row);
   const seen = row.agentLastSeenAt;
   const fresh = seen && Date.now() - seen.getTime() < 10 * 60_000;
   return {

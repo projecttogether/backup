@@ -165,6 +165,15 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         agent: null,
       };
     }
+    if (row.kind === "hubspot") {
+      const token = decryptOrNull(row.secrets.accessToken);
+      return {
+        ...base,
+        kind: "hubspot",
+        config: { accessTokenHint: token ? secretHint(token) : null },
+        agent: null,
+      };
+    }
     return {
       ...base,
       kind: "app",
@@ -261,6 +270,12 @@ function secretsOf(input: ParsedSourceInput, stored: Record<string, string>): Re
     }
     if (!stored.token) throw validationError({ "secrets.token": "Enter the token" });
     return { token: stored.token };
+  }
+  if (input.kind === "hubspot") {
+    const token = input.secrets.accessToken;
+    if (token) return { accessToken: encryptSecret(token.trim()) };
+    if (!stored.accessToken) throw validationError({ "secrets.accessToken": "Enter the access token" });
+    return { accessToken: stored.accessToken };
   }
   return {};
 }

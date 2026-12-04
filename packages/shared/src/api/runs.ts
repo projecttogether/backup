@@ -2,7 +2,7 @@ import { z } from "zod";
 import { idSchema, pageQuerySchema } from "./common";
 
 /** The kinds of source (sources.ts has the same list; repeated here to keep the files independent). */
-const runSourceKindSchema = z.enum(["app", "google_drive", "personio", "s3_bucket", "github"]);
+const runSourceKindSchema = z.enum(["app", "google_drive", "personio", "s3_bucket", "github", "hubspot"]);
 
 /**
  * A run: one backup of a source, the app's own database (`self`), or the

@@ -4,6 +4,7 @@ import {
   Building2,
   CloudUpload,
   FolderGit2,
+  Handshake,
   HardDrive,
   Package,
   Play,
@@ -38,6 +39,7 @@ export const KIND_ICONS: Record<SourceKind, LucideIcon> = {
   personio: Building2,
   s3_bucket: HardDrive,
   github: FolderGit2,
+  hubspot: Handshake,
 };
 
 /** What each kind backs up, for the kind chooser and the empty dashboard. */
@@ -47,6 +49,7 @@ export const KIND_TEXTS = {
   personio: "kindPersonio",
   s3_bucket: "kindS3Bucket",
   github: "kindGithub",
+  hubspot: "kindHubSpot",
 } as const satisfies Record<SourceKind, keyof typeof messages.en>;
 
 const DAY_KEYS = ["day0", "day1", "day2", "day3", "day4", "day5", "day6"] as const;

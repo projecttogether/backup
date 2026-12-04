@@ -232,9 +232,92 @@ run ends with a warning, and the snapshot keeps its last bundle. Whether a
 fine-grained token reads the wiki of a private repository is not verified;
 **Test** shows how many wikis it found.
 
+## HubSpot
+
+The CRM of a HubSpot account: contacts, companies, deals and tickets, and
+the activities on their timelines (calls, emails, meetings, notes and
+tasks), each with every property (also the sensitive ones the key may
+read); the associations between them, with their labels; the owners, the
+pipelines of deals and tickets, and each object's property definitions.
+Each run saves:
+
+| File                                                            | Content                                                                                                                                                     |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<object>/records-<ID>.ndjson`                                  | The records from that ID on, sorted by ID, at most 5,000 per file; one JSON object per line: `id`, `createdAt`, `updatedAt` and the properties with a value |
+| `associations/<from>-<to>/from-<ID>.ndjson`                     | For each record, the records associated with it, with each association's type and label                                                                     |
+| `associations/<from>-<to>/labels.json`                          | The pair's association types and labels, in both directions                                                                                                 |
+| `properties/<object>.json`                                      | The object's property definitions: names, labels, types, options                                                                                            |
+| `owners.json`, `pipelines/deals.json`, `pipelines/tickets.json` | The owners (also deactivated ones); the pipelines with their stages                                                                                         |
+| `export.json`                                                   | When, which account, how many records                                                                                                                       |
+
+1. In HubSpot, as a super admin (or a user with the Developer tools
+   access permission), create a service key (**Development** → **Keys** →
+   **Service keys** → **Create service key**) with these read scopes and
+   no others:
+   - `crm.objects.contacts.read`, `crm.objects.companies.read`,
+     `crm.objects.deals.read` and `crm.objects.tickets.read`: the records;
+   - `crm.schemas.contacts.read`, `crm.schemas.companies.read`,
+     `crm.schemas.deals.read`: the property definitions;
+   - `crm.objects.owners.read`: the owners;
+   - `sales-email-read`: the content of emails;
+   - for the values of sensitive properties (Sensitive Data, on
+     _Enterprise_ accounts), also `crm.objects.<object>.sensitive.read`
+     and `crm.objects.<object>.highly_sensitive.read` for `contacts`,
+     `companies`, `deals` and `tickets`.
+
+   Calls, meetings, notes and tasks are read with the contacts scope.
+   Whether an account asks for more is not verified: when HubSpot refuses
+   an object, the run's log names the scope it asks for.
+
+2. Copy the key (on its page: **Show**, then **Copy**).
+3. In Backup, add a source of the kind **HubSpot** with the key as the
+   access token. It is stored encrypted and never shown again.
+4. **Test** reads the account's ID and one contact.
+
+HubSpot no longer lets accounts create legacy private apps (since
+October 26, 2026); the token of an existing one works too. Backup sends
+either as a bearer token, as HubSpot asks. When the key is rotated in
+HubSpot, save the new one in Backup before the old one expires.
+
+Each run reads the whole account: the IDs of every record (HubSpot's list,
+not its search, which stops at 10,000 results), then the records in
+batches of 100 with every property, then their associations in batches of
+1,000 (HubSpot's limit), and each pair's association types. That is about
+two requests per 100 records, plus the associations. Backup sends at most
+about 9 requests a second, below the smallest limit of a service key (100
+per 10 seconds); when HubSpot answers that there are too many, every
+request waits as HubSpot asks.
+
+The records are written, sorted by ID, into files of at most 5,000 records
+beside the copy (`/data/outline/<source id>/spool`); only files that
+changed go into the snapshot ([below](#how-large-sources-fit)), and the
+run removes the rest when it ends. The data volume needs room for one
+whole export during a run. A file ends after a record whose ID says so
+(its hash), not after a fixed count: a record added or deleted changes
+one file, not every file after it. Any change of a record, also of a
+property HubSpot calculates, changes its file.
+
+When HubSpot refuses an object (a scope is missing), the run's log names
+the scope, the run ends with a warning, and the snapshot keeps that
+object's earlier files. The same holds when an answer is incomplete: a
+batch that leaves out a record without saying it was deleted, or an
+answer with an error other than "not found", keeps the earlier files of
+that object or association pair. When the key may not read a tier of
+sensitive properties, the run ends with a warning naming the scope, and
+the records are saved without those values. A refused token, or
+HubSpot's daily limit, fails the run, which then saves nothing. Not
+backed up: deleted records (in HubSpot's recycle bin), custom objects, the
+history of property values, files and attachments, marketing emails,
+lists and workflows.
+
+**Privacy:** the CRM holds personal data under the GDPR, as Personio does
+([above](#personio)): only admins see the backups, every download is in
+the audit log, and the retention decides how long deleted contacts stay in
+the backups.
+
 ## How large sources fit
 
-Google Drive, S3 buckets, Personio and GitHub can hold far more than
+Google Drive, S3 buckets, Personio, GitHub and HubSpot can hold far more than
 Backup's server has room for. Their local copy (`/data/staging/<source id>`) is an
 outline: every file of the last snapshot is there with its size and time,
 but empty (a sparse file that takes no room). Each run:
@@ -356,6 +439,18 @@ account's JSON key as a string. With `jq`:
   "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
   "config": { "repositories": ["acme/website", "acme/handbook"] },
   "secrets": { "token": "<token>" }
+}
+```
+
+**HubSpot** (no `config`; the service key as `accessToken`):
+
+```json
+{
+  "kind": "hubspot",
+  "name": "CRM",
+  "schedule": { "type": "daily", "time": "00:30" },
+  "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
+  "secrets": { "accessToken": "<access token>" }
 }
 ```
 

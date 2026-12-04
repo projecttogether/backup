@@ -45,9 +45,22 @@ import { AgentTokenDialog, useDayName, useRetentionText } from "./parts";
 /** The OAuth scope the service account needs (domain-wide delegation). */
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 
+/** The read scopes of the HubSpot service key (docs/sources.md lists them too). */
+export const HUBSPOT_SCOPES = [
+  "crm.objects.contacts.read",
+  "crm.objects.companies.read",
+  "crm.objects.deals.read",
+  "crm.objects.tickets.read",
+  "crm.objects.owners.read",
+  "sales-email-read",
+  "crm.schemas.contacts.read",
+  "crm.schemas.companies.read",
+  "crm.schemas.deals.read",
+];
+
 /** Paths of the fields this form shows; other messages go above the buttons. */
 const SHOWN =
-  /^(name|enabled|schedule(\..+)?|retention(\..+)?|config\.(.+)|secrets\.(serviceAccountKey|clientSecret|secretAccessKey|token))$/;
+  /^(name|enabled|schedule(\..+)?|retention(\..+)?|config\.(.+)|secrets\.(serviceAccountKey|clientSecret|secretAccessKey|token|accessToken))$/;
 
 const RETENTION_LABELS = {
   last: "keepLast",
@@ -572,6 +585,48 @@ function GithubCard({ values, change, errors, source }: Part & { source?: Source
   );
 }
 
+function HubSpotCard({ values, change, errors, source }: Part & { source?: Source }) {
+  const t = useT(messages);
+  const hint = source?.kind === "hubspot" ? source.config.accessTokenHint : null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("hubspotTitle")}</h2>
+        </CardTitle>
+        <CardDescription>{t("hubspotHelp")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <section
+          className="bg-muted/50 grid gap-2 rounded-lg border p-4 text-sm"
+          aria-labelledby="hubspot-scopes"
+        >
+          <h3 id="hubspot-scopes" className="font-medium">
+            {t("hubspotScopes")}
+          </h3>
+          <ul className="flex flex-wrap gap-2">
+            {HUBSPOT_SCOPES.map((scope) => (
+              <li key={scope}>
+                <code className="bg-background rounded-md border px-2 py-1 font-mono text-xs">{scope}</code>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <SecretField
+          id="hubspot-token"
+          label={t("accessToken")}
+          stored={hint !== null}
+          hint={hint}
+          placeholder="pat-…"
+          value={values.accessToken}
+          onChange={(value) => change("accessToken", value)}
+          error={errors["secrets.accessToken"]}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Adds a source of a kind, or changes one (`source`). */
 export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source }) {
   const t = useT(messages);
@@ -661,6 +716,7 @@ export function SourceForm({ kind, source }: { kind: SourceKind; source?: Source
         {kind === "personio" ? <PersonioCard {...part} source={source} /> : null}
         {kind === "s3_bucket" ? <S3BucketCard {...part} source={source} /> : null}
         {kind === "github" ? <GithubCard {...part} source={source} /> : null}
+        {kind === "hubspot" ? <HubSpotCard {...part} source={source} /> : null}
         <FormErrors messages={formMessages} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button

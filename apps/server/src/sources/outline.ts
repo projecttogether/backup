@@ -94,6 +94,8 @@ export type OutlineSource = {
   fetch(items: OutlineItem[], root: string): Promise<FetchFailure[]>;
   /** Bytes assumed for an item of unknown size, when planning parts. */
   unknownSize?: number;
+  /** Removes what `list` set aside for `fetch`; called once the backup ends, also when it failed. */
+  close?(): Promise<void>;
 };
 
 export type OutlineResult = {
@@ -394,12 +396,7 @@ async function forgetPartials(
   }
 }
 
-/**
- * Backs up a source through its outline: downloads what changed, saves the
- * snapshot, empties the copy again. Throws when the source cannot be listed
- * or failed as a whole, or when restic read a file without content.
- */
-export async function backupOutline(options: {
+type BackupOptions = {
   sourceId: string;
   repository: Repository;
   source: OutlineSource;
@@ -407,7 +404,22 @@ export async function backupOutline(options: {
   log: (line: string) => Promise<void>;
   /** Bytes to download before each snapshot; default: half the free space, at least 1 GB. */
   partBytes?: number;
-}): Promise<OutlineResult> {
+};
+
+/**
+ * Backs up a source through its outline: downloads what changed, saves the
+ * snapshot, empties the copy again. Throws when the source cannot be listed
+ * or failed as a whole, or when restic read a file without content.
+ */
+export async function backupOutline(options: BackupOptions): Promise<OutlineResult> {
+  try {
+    return await backupThroughOutline(options);
+  } finally {
+    await options.source.close?.().catch(() => undefined);
+  }
+}
+
+async function backupThroughOutline(options: BackupOptions): Promise<OutlineResult> {
   const { sourceId, repository, signal, log } = options;
   const root = stagingDir(sourceId);
   await mkdir(root, { recursive: true });
