@@ -1,0 +1,418 @@
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import path from "node:path";
+import type { GithubConfig, SourceTest } from "@backup/shared/api/sources";
+import { config } from "../config";
+import { redact } from "../restic/restic";
+import {
+  freeBytes,
+  outlineStateDir,
+  stagingDir,
+  type FetchFailure,
+  type OutlineItem,
+  type OutlineSource,
+} from "./outline";
+import { sourceSecret, type SourceRow } from "./service";
+
+/*
+ * GitHub repositories and their wikis, through git. Each repository becomes
+ * one file in the copy, `<owner>/<name>.bundle` (and `<owner>/<name>.wiki.bundle`
+ * for a wiki with pages): a git bundle of every ref (branches, tags, pull
+ * requests), which `git clone` restores. Listing asks `git ls-remote` for the
+ * refs; a repository's version is the hash of its refs, so the backup
+ * (outline.ts) clones only the repositories whose refs changed: a mirror
+ * clone under the source's state folder, bundled into the copy, then
+ * removed.
+ *
+ * The token reaches git only in its environment, as an HTTP header for
+ * github.com (GIT_CONFIG_*), never in its arguments or in a URL; git gets no
+ * other config and none of the app's environment.
+ */
+
+export const GITHUB_URL = "https://github.com";
+export const GITHUB_API_URL = "https://api.github.com";
+
+/** Where git finds the repositories (a folder of bare repositories in tests), and the REST API (null: no sizes). */
+export type GithubEndpoints = { git: string; api: string | null; fetchImpl?: typeof fetch };
+
+const GITHUB: GithubEndpoints = { git: GITHUB_URL, api: GITHUB_API_URL };
+
+/** Repositories asked at a time. */
+const PARALLEL = 6;
+/** The Test button waits this long for every repository. */
+const TEST_TIMEOUT_MS = 120_000;
+/** git's output beyond this fails (a listing of refs is far smaller). */
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
+/** The environment of git: the token as an HTTP header for github.com, nothing of the app's own. */
+export function gitEnv(token: string, base: string = GITHUB_URL): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: path.resolve(config().DATA_DIR, "git-home"),
+    TZ: config().TZ,
+    LC_ALL: "C",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: base.startsWith("https://") ? "https" : "file",
+    // A transfer slower than 1 KB/s for 5 minutes stops.
+    GIT_HTTP_LOW_SPEED_LIMIT: "1000",
+    GIT_HTTP_LOW_SPEED_TIME: "300",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.${GITHUB_URL}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+  };
+}
+
+type GitResult = { code: number | null; stdout: string; stderr: string };
+
+/** Runs git with `env` only; rejects when `signal` stops it. */
+export function git(args: string[], env: Record<string, string>, signal?: AbortSignal): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const child = spawn(config().GIT_BINARY, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let stderr = "";
+    let failure: Error | null = null;
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) {
+        failure ??= new Error("git answered with more than expected");
+        child.kill("SIGTERM");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-20_000);
+    });
+    const abort = () => child.kill("SIGTERM");
+    signal?.addEventListener("abort", abort, { once: true });
+    child.once("error", (error) => {
+      signal?.removeEventListener("abort", abort);
+      reject(
+        new Error(
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+            ? "The git program is not installed"
+            : "git could not start",
+        ),
+      );
+    });
+    child.once("close", (code) => {
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) reject(new Error("Stopped"));
+      else if (failure) reject(failure);
+      else resolve({ code, stdout: Buffer.concat(chunks).toString("utf8"), stderr });
+    });
+  });
+}
+
+/** git's reason in one line: its last fatal or error line, redacted. */
+export function gitMessage(stderr: string, fallback: string): string {
+  const lines = stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = lines.findLast((item) => /^(fatal|error):/i.test(item)) ?? lines.at(-1);
+  return line ? redact(line.replace(/^(fatal|error):\s*/i, "")).slice(0, 300) : fallback;
+}
+
+/** GitHub answers "not found" for a repository that is not there or that the token may not read. */
+const MISSING = /not found|does not appear to be a git repository|does not exist/i;
+
+/** The refs of a remote: its lines (none: empty), missing, or why they could not be listed. */
+type Refs = { state: "refs"; lines: string[] } | { state: "missing" } | { state: "failed"; message: string };
+
+async function listRefs(url: string, env: Record<string, string>, signal: AbortSignal): Promise<Refs> {
+  const result = await git(["ls-remote", "--", url], env, signal);
+  if (result.code === 0) {
+    return { state: "refs", lines: result.stdout.split("\n").filter((line) => line.trim() !== "") };
+  }
+  if (MISSING.test(result.stderr)) return { state: "missing" };
+  return { state: "failed", message: gitMessage(result.stderr, `git exited with ${result.code}`) };
+}
+
+/**
+ * The version of a repository: the hash of its refs. GitHub's merge refs of
+ * pull requests (`refs/pull/<n>/merge`) are left out: GitHub computes them
+ * again now and then, without a change of the repository.
+ */
+export function refsVersion(lines: string[]): string {
+  const refs = lines
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !/\trefs\/pull\/\d+\/merge$/.test(line))
+    .sort();
+  return createHash("sha256").update(refs.join("\n")).digest("hex");
+}
+
+/** The repository's size from the REST API (its `size`, in KB); null when unknown. */
+async function repositoryBytes(
+  repository: string,
+  token: string,
+  endpoints: GithubEndpoints,
+  signal: AbortSignal,
+): Promise<number | null> {
+  if (!endpoints.api) return null;
+  try {
+    const response = await (endpoints.fetchImpl ?? fetch)(`${endpoints.api}/repos/${repository}`, {
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "user-agent": "Backup",
+        "x-github-api-version": "2022-11-28",
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const body = (await response.json()) as { size?: unknown };
+    return typeof body.size === "number" && body.size >= 0 ? body.size * 1024 : null;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return null;
+  }
+}
+
+/** Runs `work` for each item, `limit` at a time; the first error stops the rest from starting. */
+async function inParallel<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await work(items[index]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+const bundlePath = (repository: string) => `${repository}.bundle`;
+const wikiPath = (repository: string) => `${repository}.wiki.bundle`;
+const remoteUrl = (base: string, repository: string, wiki: boolean) =>
+  `${base.replace(/\/+$/, "")}/${repository}${wiki ? ".wiki" : ""}.git`;
+
+/** What GitHub says about one repository: its refs, its wiki's (when it has refs), its size. */
+type Checked = { repository: string; refs: Refs; wiki: Refs | null; bytes: number | null };
+
+async function checkRepository(
+  repository: string,
+  token: string,
+  endpoints: GithubEndpoints,
+  signal: AbortSignal,
+): Promise<Checked> {
+  const env = gitEnv(token, endpoints.git);
+  const refs = await listRefs(remoteUrl(endpoints.git, repository, false), env, signal);
+  if (refs.state !== "refs") return { repository, refs, wiki: null, bytes: null };
+  // Without pages, a wiki has no repository: GitHub answers "not found", as for a wiki that is off.
+  const wiki = await listRefs(remoteUrl(endpoints.git, repository, true), env, signal);
+  const bytes = refs.lines.length > 0 ? await repositoryBytes(repository, token, endpoints, signal) : null;
+  return { repository, refs, wiki, bytes };
+}
+
+const refusal = (refs: Refs) =>
+  refs.state === "failed" ? refs.message : "not found, or the token may not read it";
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** Can the token read every repository, and how much is there? */
+export async function testGithub(
+  source: SourceRow,
+  endpoints: GithubEndpoints = GITHUB,
+): Promise<SourceTest> {
+  const { repositories } = source.config as GithubConfig;
+  const token = sourceSecret(source, "token");
+  const signal = AbortSignal.timeout(TEST_TIMEOUT_MS);
+  let checked: Checked[];
+  try {
+    checked = await inParallel(repositories, PARALLEL, (repository) =>
+      checkRepository(repository, token, endpoints, signal),
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      message: signal.aborted
+        ? "GitHub took too long to answer. Try again later."
+        : error instanceof Error
+          ? error.message
+          : "GitHub could not be reached",
+      items: null,
+      bytes: null,
+      freeBytes: null,
+    };
+  }
+  const refused = checked.filter((item) => item.refs.state !== "refs");
+  if (refused.length > 0) {
+    const named = refused
+      .slice(0, 3)
+      .map((item) => `${item.repository} (${refusal(item.refs)})`)
+      .join(", ");
+    return {
+      ok: false,
+      message: `GitHub refused ${refused.length} of ${plural(repositories.length, "repository", "repositories")}: ${named}${refused.length > 3 ? ", …" : ""}`,
+      items: null,
+      bytes: null,
+      freeBytes: null,
+    };
+  }
+  const filled = checked.filter((item) => item.refs.state === "refs" && item.refs.lines.length > 0);
+  const empty = checked.length - filled.length;
+  const wikis = checked.filter((item) => item.wiki?.state === "refs" && item.wiki.lines.length > 0).length;
+  const wikiFailures = checked.filter((item) => item.wiki?.state === "failed").length;
+  const sizes = filled.map((item) => item.bytes).filter((bytes): bytes is number => bytes !== null);
+  const notes = [
+    empty > 0 ? `${plural(empty, "repository is", "repositories are")} empty` : null,
+    wikiFailures > 0 ? `${plural(wikiFailures, "wiki", "wikis")} could not be checked` : null,
+  ].filter((note): note is string => note !== null);
+  return {
+    ok: true,
+    message: `GitHub answers: ${plural(filled.length, "repository", "repositories")} and ${plural(wikis, "wiki", "wikis")} to back up.${notes.length > 0 ? ` ${notes.join("; ")}.` : ""}`,
+    items: filled.length + wikis,
+    // Known only when GitHub said the size of each.
+    bytes:
+      sizes.length > 0 && sizes.length === filled.length
+        ? sizes.reduce((sum, bytes) => sum + bytes, 0)
+        : null,
+    freeBytes: await freeBytes(stagingDir(source.id)),
+  };
+}
+
+/**
+ * The source for the backup: lists the refs of each repository and its wiki,
+ * and bundles the repositories it is given. A repository that cannot be
+ * listed keeps its last bundle; when none can be listed, the run fails.
+ */
+export function githubOutline(
+  source: SourceRow,
+  options: { signal: AbortSignal; log: (line: string) => Promise<void>; endpoints?: GithubEndpoints },
+): OutlineSource {
+  const { repositories } = source.config as GithubConfig;
+  const endpoints = options.endpoints ?? GITHUB;
+  const token = sourceSecret(source, "token");
+  const env = gitEnv(token, endpoints.git);
+  /** The remote of each listed bundle. */
+  const remotes = new Map<string, string>();
+  return {
+    // Repositories whose size GitHub does not say, and wikis.
+    unknownSize: 50_000_000,
+    async list() {
+      await options.log(`Listing ${plural(repositories.length, "repository", "repositories")}`);
+      const checked = await inParallel(repositories, PARALLEL, (repository) =>
+        checkRepository(repository, token, endpoints, options.signal),
+      );
+      options.signal.throwIfAborted();
+      const items: OutlineItem[] = [];
+      const errors: string[] = [];
+      const warnings: string[] = [];
+      /** Bundles whose state is unknown: they stay as they are. */
+      const kept = new Set<string>();
+      remotes.clear();
+      for (const { repository, refs, wiki, bytes } of checked) {
+        if (refs.state !== "refs") {
+          kept.add(bundlePath(repository));
+          kept.add(wikiPath(repository));
+          errors.push(`${repository}: ${refusal(refs)}`);
+          continue;
+        }
+        if (refs.lines.length === 0) {
+          warnings.push(`${repository}: the repository is empty, nothing to back up`);
+        } else {
+          items.push({
+            path: bundlePath(repository),
+            version: refsVersion(refs.lines),
+            size: bytes,
+            modTime: null,
+          });
+          remotes.set(bundlePath(repository), remoteUrl(endpoints.git, repository, false));
+        }
+        if (wiki?.state === "failed") {
+          kept.add(wikiPath(repository));
+          errors.push(`${repository} wiki: ${wiki.message}`);
+        } else if (wiki?.state === "refs" && wiki.lines.length > 0) {
+          items.push({
+            path: wikiPath(repository),
+            version: refsVersion(wiki.lines),
+            size: null,
+            modTime: null,
+          });
+          remotes.set(wikiPath(repository), remoteUrl(endpoints.git, repository, true));
+        }
+      }
+      if (checked.every((item) => item.refs.state !== "refs")) {
+        throw new Error(
+          `GitHub refused every repository: ${errors[0] ?? "no answer"}${errors.length > 1 ? ` (and ${errors.length - 1} more)` : ""}`,
+        );
+      }
+      if (errors.length > 0) {
+        warnings.push(
+          `${plural(errors.length, "repository or wiki", "repositories or wikis")} could not be listed; the snapshot keeps their last backup, if any`,
+        );
+      }
+      return { items, errors, warnings, keep: (file) => kept.has(file) };
+    },
+    async fetch(batch, root) {
+      const failures: FetchFailure[] = [];
+      // Clones live beside the copy, never in it; one an interrupted run left goes now.
+      const work = path.join(outlineStateDir(source.id), "git");
+      await rm(work, { recursive: true, force: true });
+      await mkdir(work, { recursive: true });
+      for (const item of batch) {
+        options.signal.throwIfAborted();
+        const remote = remotes.get(item.path);
+        if (!remote) {
+          failures.push({ path: item.path, message: "not in the listing" });
+          continue;
+        }
+        const clone = await mkdtemp(path.join(work, "clone-"));
+        const target = path.join(root, item.path);
+        const temporary = `${target}.${randomBytes(4).toString("hex")}.download`;
+        try {
+          const cloned = await git(
+            ["clone", "--mirror", "--quiet", "--", remote, clone],
+            env,
+            options.signal,
+          );
+          if (cloned.code !== 0) {
+            failures.push({ path: item.path, message: gitMessage(cloned.stderr, "the clone failed") });
+            continue;
+          }
+          await mkdir(path.dirname(target), { recursive: true });
+          const bundled = await git(
+            ["-C", clone, "bundle", "create", temporary, "--all"],
+            env,
+            options.signal,
+          );
+          if (bundled.code !== 0) {
+            await rm(temporary, { force: true });
+            failures.push({ path: item.path, message: gitMessage(bundled.stderr, "the bundle failed") });
+            continue;
+          }
+          await rename(temporary, target);
+        } catch (error) {
+          await rm(temporary, { force: true });
+          if (options.signal.aborted) throw error;
+          failures.push({
+            path: item.path,
+            message: error instanceof Error ? redact(error.message) : "the clone failed",
+          });
+        } finally {
+          await rm(clone, { recursive: true, force: true });
+        }
+      }
+      await rm(work, { recursive: true, force: true });
+      return failures;
+    },
+  };
+}

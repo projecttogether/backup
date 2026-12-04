@@ -1,0 +1,134 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { encryptSecret } from "../core/crypto";
+import { dumpSnapshot, initRepository, type Repository } from "../restic/restic";
+import { githubOutline } from "./github";
+import { backupOutline, outlineStateDir, stagingDir } from "./outline";
+import type { SourceRow } from "./service";
+
+/*
+ * A GitHub source through the outline, with the real git and restic: local
+ * bare repositories stand in for GitHub, a local folder for the bucket.
+ */
+
+let directory: string;
+let base: string;
+let repository: Repository;
+let sourceId: string;
+
+const env = () => ({
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: directory,
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_AUTHOR_NAME: "Ada",
+  GIT_AUTHOR_EMAIL: "ada@example.org",
+  GIT_COMMITTER_NAME: "Ada",
+  GIT_COMMITTER_EMAIL: "ada@example.org",
+});
+const sh = (args: string[], cwd?: string) => execFileSync("git", args, { cwd, env: env(), encoding: "utf8" });
+
+/** A working copy with one commit, pushed to base/<name>.git. */
+async function publish(name: string, file: string) {
+  const copy = path.join(directory, "copies", name);
+  sh(["init", "-q", "-b", "main", copy]);
+  await writeFile(path.join(copy, file), `${name}\n`);
+  sh(["add", file], copy);
+  sh(["commit", "-q", "-m", "First"], copy);
+  sh(["init", "-q", "--bare", path.join(base, `${name}.git`)]);
+  sh(["push", "-q", path.join(base, `${name}.git`), "main"], copy);
+  return copy;
+}
+
+const outline = (log: string[]) =>
+  githubOutline(
+    {
+      id: sourceId,
+      config: { repositories: ["acme/site", "acme/tools"] },
+      secrets: { token: encryptSecret("token-token-token") },
+    } as unknown as SourceRow,
+    {
+      signal: new AbortController().signal,
+      log: async (line) => void log.push(line),
+      endpoints: { git: base, api: null },
+    },
+  );
+
+async function run() {
+  const log: string[] = [];
+  const result = await backupOutline({
+    sourceId,
+    repository,
+    source: outline(log),
+    signal: new AbortController().signal,
+    log: async (line) => void log.push(line),
+  });
+  return { ...result, log };
+}
+
+/** The refs of a bundle in a snapshot. */
+async function bundleRefs(snapshotId: string, file: string) {
+  const dump = dumpSnapshot(repository, { snapshotId, path: path.join(stagingDir(sourceId), file) });
+  const target = path.join(directory, `${randomUUID()}.bundle`);
+  const chunks: Buffer[] = [];
+  for await (const chunk of dump.stream) chunks.push(chunk as Buffer);
+  await dump.done;
+  await writeFile(target, Buffer.concat(chunks));
+  return sh(["ls-remote", target]).trim().split("\n").sort();
+}
+
+describe("GitHub backups through an outline, with the real git and restic", () => {
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), "backups-github-int-"));
+    base = path.join(directory, "github");
+    await mkdir(path.join(base, "acme"), { recursive: true });
+    repository = {
+      url: path.join(directory, "repository"),
+      accessKeyId: "",
+      secretAccessKey: "",
+      region: "",
+      password: "github-test",
+    };
+    await initRepository(repository);
+    sourceId = randomUUID();
+  });
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+    await rm(stagingDir(sourceId), { recursive: true, force: true });
+    await rm(outlineStateDir(sourceId), { recursive: true, force: true });
+  });
+
+  it("bundles only the repositories whose refs changed, and keeps the copy empty", async () => {
+    await publish("acme/site", "index.html");
+    await publish("acme/site.wiki", "Home.md");
+    const tools = await publish("acme/tools", "tool.sh");
+
+    const first = await run();
+    expect(first.log).toContain("Downloading 3 new or changed file(s)");
+    expect(await bundleRefs(first.snapshotId, "acme/tools.bundle")).toEqual(
+      sh(["ls-remote", path.join(base, "acme/tools.git")])
+        .trim()
+        .split("\n")
+        .sort(),
+    );
+    // Between runs, the copy holds no content.
+    expect((await lstat(path.join(stagingDir(sourceId), "acme/site.bundle"))).blocks).toBe(0);
+
+    const second = await run();
+    expect(second.log.some((line) => line.startsWith("Downloading"))).toBe(false);
+
+    sh(["switch", "-q", "-c", "next"], tools);
+    sh(["push", "-q", path.join(base, "acme/tools.git"), "next"], tools);
+    const third = await run();
+    expect(third.log).toContain("Downloading 1 new or changed file(s)");
+    expect((await bundleRefs(third.snapshotId, "acme/tools.bundle")).join("\n")).toContain("refs/heads/next");
+    expect(await bundleRefs(third.snapshotId, "acme/site.wiki.bundle")).toEqual(
+      await bundleRefs(first.snapshotId, "acme/site.wiki.bundle"),
+    );
+  }, 120_000);
+});

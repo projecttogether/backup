@@ -12,6 +12,7 @@ export const IDS = {
   drive: "0b5a3e5e-3c1f-4d8e-9f3a-000000000002",
   personio: "0b5a3e5e-3c1f-4d8e-9f3a-000000000003",
   s3: "0b5a3e5e-3c1f-4d8e-9f3a-000000000004",
+  github: "0b5a3e5e-3c1f-4d8e-9f3a-000000000005",
   run: "0b5a3e5e-3c1f-4d8e-9f3a-0000000000a1",
 };
 
@@ -101,6 +102,18 @@ export function s3Source(overrides: Partial<Extract<Source, { kind: "s3_bucket" 
       accessKeyId: "MEDIAREAD",
       secretAccessKeyHint: "…b33f",
     },
+    agent: null,
+    ...overrides,
+  };
+}
+
+export function githubSource(overrides: Partial<Extract<Source, { kind: "github" }>> = {}): Source {
+  return {
+    ...base,
+    id: IDS.github,
+    name: "Code",
+    kind: "github",
+    config: { repositories: ["acme/website", "acme/handbook"], tokenHint: "…c0de" },
     agent: null,
     ...overrides,
   };

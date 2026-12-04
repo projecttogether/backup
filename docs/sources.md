@@ -175,10 +175,62 @@ run fails and saves nothing, so an old state is never saved as if it were
 current. A folder that does not exist counts as empty: **Test** then says
 that it found no objects.
 
+## GitHub
+
+Repositories on GitHub, each with every branch, tag and pull request, and
+their wikis. git lists each repository's refs; each run clones only the
+repositories whose refs changed, and saves each as one
+[git bundle](https://git-scm.com/docs/git-bundle) that `git clone` restores
+([below](#how-large-sources-fit)):
+
+| File                         | Content                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `<owner>/<name>.bundle`      | The repository: every branch, tag and pull request's refs |
+| `<owner>/<name>.wiki.bundle` | Its wiki, when it has pages                               |
+
+A repository holds the code and its history, nothing else: issues, pull
+request reviews and comments, releases and their files, and the settings
+are not backed up. Files in Git LFS are not either: the bundle holds their
+pointers only.
+
+1. **A read-only token:** in GitHub under Settings → Developer settings →
+   Personal access tokens, create a fine-grained token for the
+   repositories' owner (an organization may have to approve it), with
+   access to only these repositories and the repository permissions
+   **Contents: Read-only** and **Metadata: Read-only**. A fine-grained
+   token belongs to one owner: for repositories of several owners, add a
+   source per owner. A classic token with the `repo` scope works for all
+   of them, but it may also write. Tokens expire: enter a new one in the
+   source before the old one does.
+2. In Backup, add a source of the kind **GitHub**: the repositories, one
+   per line as `owner/name` (at most 200; a pasted address such as
+   `https://github.com/acme/website` works too), and the token. The token
+   is stored encrypted and never shown again.
+3. **Test** checks every repository and its wiki, and shows the size
+   GitHub reports.
+
+A repository counts as changed when one of its refs does: a push, a new
+branch or tag, new commits in a pull request. GitHub's merge refs of pull
+requests (`refs/pull/<n>/merge`), which GitHub computes again now and then,
+do not count. A changed repository is cloned whole (a mirror clone under
+`/data/outline/<source id>/git`, removed after the run) and bundled into
+the copy: the data volume needs room for about twice the largest
+repository.
+
+A repository that cannot be listed (deleted, renamed, or out of the
+token's reach) is named in the run's log, the run ends with a warning, and
+the snapshot keeps its last bundle. When none can be listed (a wrong or
+expired token), the run fails and saves nothing. A repository without
+commits has nothing to back up: its runs end with a warning until it has
+one. A wiki without pages counts as no wiki, and so does a wiki the token
+cannot read: GitHub answers both alike. Whether a fine-grained token reads
+the wiki of a private repository is not verified; **Test** shows how many
+wikis it found.
+
 ## How large sources fit
 
-Google Drive, S3 buckets and Personio can hold far more than Backup's
-server has room for. Their local copy (`/data/staging/<source id>`) is an
+Google Drive, S3 buckets, Personio and GitHub can hold far more than
+Backup's server has room for. Their local copy (`/data/staging/<source id>`) is an
 outline: every file of the last snapshot is there with its size and time,
 but empty (a sparse file that takes no room). Each run:
 
@@ -189,6 +241,8 @@ but empty (a sparse file that takes no room). Each run:
 4. empties the downloaded files again.
 
 So the data volume needs room for one run's downloads, not for the source.
+For GitHub, a file is a repository's bundle: a changed repository is
+downloaded whole.
 When they do not fit in half of the free space (a first backup, for
 example), the run downloads them in parts and saves a snapshot after each
 (tag `partial:<source id>`, not shown as the source's); once the last part
@@ -284,6 +338,19 @@ account's JSON key as a string. With `jq`:
     "accessKeyId": "<access key>"
   },
   "secrets": { "secretAccessKey": "<secret key>" }
+}
+```
+
+**GitHub** (`repositories`: `owner/name`, at most 200):
+
+```json
+{
+  "kind": "github",
+  "name": "Code",
+  "schedule": { "type": "daily", "time": "04:00" },
+  "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
+  "config": { "repositories": ["acme/website", "acme/handbook"] },
+  "secrets": { "token": "<token>" }
 }
 ```
 

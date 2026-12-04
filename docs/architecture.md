@@ -8,8 +8,9 @@ app server(s)                                   Backup
 │ backup agent (agent/) ───┼── HTTPS (out) ────►│        restic backup ────┼──► S3 bucket
 └──────────────────────────┘                    │ worker: schedules        │    (restic repository:
 Google Drive ◄── rclone (read-only) ────────────┤  Drive, S3, Personio,    │     encrypted, deduplicated,
-S3 bucket ◄───── rclone (read-only) ────────────┤  self, upkeep, alerts    │     Object Lock)
-Personio API ◄── fetch (read-only) ─────────────┤                          │
+S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, self, upkeep,   │     Object Lock)
+Personio API ◄── fetch (read-only) ─────────────┤  alerts                  │
+GitHub ◄──────── git (read-only) ───────────────┤                          │
                                                 └─ PostgreSQL ─────────────┘
 ```
 
@@ -45,8 +46,8 @@ summary.
   passed gets a queued run (unless one is queued or running); its next time
   comes from its schedule (a cron expression in `TZ`). The daily upkeep
   queues `self` and `maintenance`.
-- **Executing** (worker, one at a time): Google Drive, S3 bucket and
-  Personio backups, `self`, and the upkeep. The upkeep starts only while no
+- **Executing** (worker, one at a time): Google Drive, S3 bucket,
+  Personio and GitHub backups, `self`, and the upkeep. The upkeep starts only while no
   backup runs.
 - **App sources** wait for their agent. A queued run nobody picks up within
   2 hours fails.
@@ -117,7 +118,7 @@ backup.tar` and keeps an upload session in memory.
    that the agent could not produce the stream. No part or progress for 60
    minutes ends the upload.
 
-## Google Drive, S3 buckets and Personio
+## Google Drive, S3 buckets, Personio and GitHub
 
 Each is backed up through an outline (`sources/outline.ts`): the copy in
 `DATA_DIR/staging/<source id>` holds every file of the last snapshot with
@@ -189,6 +190,21 @@ backend drives` lists the user's drives first; Google Docs have no size
   attributes, each person's documents) are read while listing and saved as
   files whose version is their hash; documents are downloaded by ID. A
   person whose list failed keeps their folder as it is.
+- **GitHub:** `sources/github.ts`, git as a child process with the token
+  only in its environment: `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0`
+  set `http.https://github.com/.extraheader` to a Basic header
+  (`x-access-token` and the token), with `GIT_CONFIG_NOSYSTEM`, no global
+  config, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, a `HOME`
+  under `DATA_DIR`, and nothing else of the app's environment. `git
+ls-remote` per repository and wiki (six at a time) lists the refs; an
+  item's version is the SHA-256 of its sorted ref lines, without the merge
+  refs of pull requests. The REST API (`GET /repos/{owner}/{repo}`, its
+  `size`) gives sizes for planning parts; without it, 50 MB is assumed. A
+  download is `git clone --mirror` into `DATA_DIR/outline/<source id>/git`,
+  then `git bundle create … --all` under a temporary name in the copy,
+  renamed into place; the clone is removed, also on failure. A missing
+  wiki ("not found") is no wiki; a repository that cannot be listed is
+  kept, and the run fails when none can be listed.
 
 ## The target
 

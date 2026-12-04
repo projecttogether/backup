@@ -25,7 +25,7 @@ the app backs up of itself. Every environment variable is described in
 - **An S3-compatible bucket** for the backups ([below](#the-bucket)).
 - **Disk space** in the `data` volume for the downloads of a backup run and
   restic's cache (a few percent of the repository). The local copies of
-  Google Drive, S3 buckets and Personio hold no content between runs
+  Google Drive, S3 buckets, Personio and GitHub hold no content between runs
   ([Sources](sources.md#how-large-sources-fit)); more room only means fewer
   parts in a first backup. The volume must keep empty files sparse (ext4,
   XFS and Btrfs do).
@@ -38,18 +38,18 @@ that passes CI, tagged `sha-<commit>` and `latest`. There are no numbered
 releases: the commit is the version. `BACKUP_IMAGE_TAG` in `.env` picks the
 image: `latest` (the default) or `sha-<commit>` for one build.
 
-| File                    | Contains                                                                     |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `Dockerfile`            | The image, with restic, rclone and pg_dump 18. Its command picks the role.   |
-| `compose.yaml`          | A one-off `migrate`, the web app (`web`) and the `worker`.                   |
-| `compose.postgres.yaml` | Adds a PostgreSQL 18 container, for servers without a database of their own. |
-| `agent/`                | The backup agent and its image `ghcr.io/projecttogether/backup-agent`.       |
+| File                    | Contains                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| `Dockerfile`            | The image, with restic, rclone, git and pg_dump 18. Its command picks the role. |
+| `compose.yaml`          | A one-off `migrate`, the web app (`web`) and the `worker`.                      |
+| `compose.postgres.yaml` | Adds a PostgreSQL 18 container, for servers without a database of their own.    |
+| `agent/`                | The backup agent and its image `ghcr.io/projecttogether/backup-agent`.          |
 
 - **`web`** serves the interface and receives the agents' uploads (each
   upload runs a restic process in it). Run exactly one `web`: an upload lives
   in its memory.
-- **`worker`** plans the runs, backs up Google Drive, S3 buckets, Personio
-  and the app's own database one at a time, runs the daily upkeep, and
+- **`worker`** plans the runs, backs up Google Drive, S3 buckets, Personio,
+  GitHub and the app's own database one at a time, runs the daily upkeep, and
   sends alerts. Run exactly one `worker`: it ends runs that count as running
   without it, so a second one would end the first one's.
 
@@ -474,5 +474,5 @@ copied) is on its page in the app.
 - Use a bucket in a project of its own, with Object Lock
   ([The bucket](#the-bucket)).
 - Use read-only access for the sources: the service account's Drive scope
-  is `drive.readonly`; Personio credentials and the keys of S3 bucket
-  sources need only read permissions.
+  is `drive.readonly`; Personio credentials, the keys of S3 bucket
+  sources and GitHub tokens need only read permissions.

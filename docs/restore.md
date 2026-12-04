@@ -10,8 +10,8 @@ On a source's page, each snapshot has a **Download** link:
 
 - **App (backup agent):** a tar file (`backup.tar` of the snapshot) with
   `manifest.json`, `db.dump` and `volumes/<name>/`.
-- **Google Drive, Personio, S3 bucket:** a zip file of the copy at that
-  time.
+- **Google Drive, Personio, S3 bucket, GitHub:** a zip file of the copy at
+  that time.
 
 Every download is in the audit log.
 
@@ -116,6 +116,27 @@ restic restore <snapshot> --target ./restore
 `employees.csv` and `employees.json` hold the people with their
 attributes, `documents/` each person's documents. Personio has no import of
 a whole export: take the records you need from the files.
+
+## GitHub
+
+```sh
+restic restore <snapshot> --target ./restore
+git clone ./restore/data/staging/<source id>/acme/website.bundle website
+```
+
+Each repository is a bundle, `<owner>/<name>.bundle` (its wiki:
+`<owner>/<name>.wiki.bundle`); `git clone` restores every branch and tag. To
+put a repository back on GitHub, create an empty repository and push the
+branches and tags (GitHub refuses the refs of pull requests):
+
+```sh
+git clone --mirror ./restore/data/staging/<source id>/acme/website.bundle website.git
+cd website.git
+git push https://github.com/acme/website.git 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+```
+
+A wiki goes back the same way, to `https://github.com/acme/website.wiki.git`,
+once the repository's wiki has a first page.
 
 ## This app (Backup)
 

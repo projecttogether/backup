@@ -44,6 +44,10 @@ export type SourceFormValues = {
   prefix: string;
   accessKeyId: string;
   secretAccessKey: SecretValue;
+  // GitHub
+  /** One owner/name per line. */
+  repositories: string;
+  token: SecretValue;
 };
 
 /** The retention fields, in the form's order. */
@@ -73,6 +77,7 @@ export function initialValues(source?: Source): SourceFormValues {
   const drive = source?.kind === "google_drive" ? source.config : null;
   const personio = source?.kind === "personio" ? source.config : null;
   const s3 = source?.kind === "s3_bucket" ? source.config : null;
+  const github = source?.kind === "github" ? source.config : null;
   return {
     name: source?.name ?? "",
     enabled: source?.enabled ?? true,
@@ -100,7 +105,17 @@ export function initialValues(source?: Source): SourceFormValues {
     prefix: s3?.prefix ?? "",
     accessKeyId: s3?.accessKeyId ?? "",
     secretAccessKey: initialSecret(s3?.secretAccessKeyHint != null),
+    repositories: github?.repositories.join("\n") ?? "",
+    token: initialSecret(github?.tokenHint != null),
   };
+}
+
+/** The repositories of the field, one per line; blank lines left out. */
+export function repositoryLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /** A whole number from a field; blank is 0 for counts, anything else stays invalid (NaN). */
@@ -168,6 +183,15 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
       secrets: secret ? { secretAccessKey: secret } : {},
     };
   }
+  if (kind === "github") {
+    const token = secretPayload(values.token);
+    return {
+      ...base,
+      kind,
+      config: { repositories: repositoryLines(values.repositories) },
+      secrets: token ? { token } : {},
+    };
+  }
   const secret = secretPayload(values.clientSecret);
   return {
     ...base,
@@ -196,6 +220,9 @@ export function sourceToInput(source: Source, changes: { enabled?: boolean } = {
   if (source.kind === "s3_bucket") {
     const { endpoint, region, bucket, prefix, accessKeyId } = source.config;
     return { ...base, kind: "s3_bucket", config: { endpoint, region, bucket, prefix, accessKeyId } };
+  }
+  if (source.kind === "github") {
+    return { ...base, kind: "github", config: { repositories: source.config.repositories } };
   }
   return {
     ...base,

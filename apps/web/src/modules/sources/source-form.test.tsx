@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appSource, driveSource, IDS, personioSource, s3Source, target } from "@/test-fixtures";
+import { appSource, driveSource, githubSource, IDS, personioSource, s3Source, target } from "@/test-fixtures";
 import { renderPage, requests, stubApi } from "@/test-utils";
 import { EditSourcePage, NewSourcePage } from "./source-form-page";
 
@@ -305,5 +305,54 @@ describe("source form", () => {
       secrets: { secretAccessKey: "media-secret" },
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.s3}`));
+  });
+
+  it("asks for the GitHub repositories, one per line, and a write-only token", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      "POST /sources": { status: 201, body: { source: githubSource(), token: null } },
+    });
+    const user = userEvent.setup();
+    const { router } = renderPage(<NewSourcePage kind="github" />);
+    await user.type(await screen.findByLabelText("Name"), "Code");
+    expect(screen.getByText(/Issues, pull request comments and releases are not part/)).toBeVisible();
+    const repositories = screen.getByLabelText("Repositories");
+    await user.type(repositories, "acme{Enter}{Enter}");
+    const token = screen.getByLabelText("Access token");
+    expect(token).toHaveAttribute("type", "password");
+    await user.type(token, "token-token-token");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    // Checked before sending: each line is owner/name.
+    expect(await screen.findByText("acme: use owner/name, e.g. acme/website")).toBeVisible();
+    expect(repositories).toHaveAttribute("aria-invalid", "true");
+    expect(requests(fetch, "POST /sources")).toHaveLength(0);
+
+    await user.clear(repositories);
+    await user.type(repositories, "acme/website{Enter}  https://github.com/acme/handbook.git {Enter}");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
+    expect(requests(fetch, "POST /sources")[0]!.body).toMatchObject({
+      kind: "github",
+      config: { repositories: ["acme/website", "https://github.com/acme/handbook.git"] },
+      secrets: { token: "token-token-token" },
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.github}`));
+  });
+
+  it("keeps a stored GitHub token unless it is replaced", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.github}`]: { body: githubSource() },
+      [`PUT /sources/${IDS.github}`]: { body: githubSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.github} />);
+    expect(await screen.findByLabelText("Repositories")).toHaveValue("acme/website\nacme/handbook");
+    expect(screen.getByText("Stored (…c0de)")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.github}`)).toHaveLength(1));
+    const body = requests(fetch, `PUT /sources/${IDS.github}`)[0]!.body as Record<string, unknown>;
+    expect(body.config).toEqual({ repositories: ["acme/website", "acme/handbook"] });
+    expect(body.secrets).toEqual({});
   });
 });

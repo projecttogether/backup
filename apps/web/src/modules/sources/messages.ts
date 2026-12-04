@@ -22,6 +22,7 @@ export const messages = defineMessages({
     kindGoogleDrive: "A shared drive or folders of Google Workspace, through a service account.",
     kindPersonio: "People with their attributes, and their documents, through Personio's API.",
     kindS3Bucket: "The files in an S3-compatible bucket, such as an app's uploads, through a read-only key.",
+    kindGithub: "GitHub repositories with every branch and tag, and their wikis, through a read-only token.",
     chooseTitle: "Add source",
     chooseDescription: "Choose what to back up.",
     // Back up now
@@ -144,6 +145,17 @@ export const messages = defineMessages({
     s3PrefixHint: "Optional. Empty: the whole bucket.",
     s3AccessKey: "Access key",
     s3SecretKey: "Secret key",
+    // GitHub
+    githubTitle: "GitHub",
+    githubHelp:
+      "Each repository is saved with every branch, tag and pull request as a git bundle, and its wiki too when it has pages. Issues, pull request comments and releases are not part of a repository.",
+    githubRepositories: "Repositories",
+    githubRepositoriesHint: "One per line, as owner/name, e.g. acme/website. At most 200.",
+    githubToken: "Access token",
+    githubTokenHint:
+      "A fine-grained personal access token with read-only access to Contents and Metadata of these repositories, or a classic token with the repo scope.",
+    repositories: "Repositories",
+    moreRepositories: "and {count} more",
     // Buttons and results
     create: "Add source",
     save: "Save",
