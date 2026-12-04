@@ -920,14 +920,15 @@ describe("the Notion source", () => {
     expect(Buffer.byteLength(fileName({ key: "icon", name: "ü".repeat(100) }))).toBeLessThanOrEqual(155);
     // A long name keeps its ending, so the file types to skip still see it.
     const long = fileName({ key: IMAGE, name: `${"Recording ".repeat(12)}.MP4` });
-    expect(long).toMatch(/^[\w-]+-Recording .*\.MP4$/);
+    expect(long).toMatch(/^[\w-]+-Recording .*…\.mp4$/);
     expect(long.length - IMAGE.length - 1).toBeLessThanOrEqual(100);
     expect(skipRules({ videos: true })!.file(`pages/1/files/${long}`, null)).toBe(true);
-    const types = skipRules({ fileTypes: ["tar.gz", "my_type", "café"] })!;
+    const types = skipRules({ fileTypes: ["tar.gz", "my_type", "café", "ς"] })!;
     const skips = (name: string) => types.file(`pages/1/files/${fileName({ key: IMAGE, name })}`, null);
     expect(skips(`${"Old site ".repeat(12)}.tar.gz`)).toBe(true);
     expect(skips(`${"x".repeat(120)}.my_type`)).toBe(true);
     expect(skips(`${"x".repeat(120)}.café`)).toBe(true);
+    expect(skips(`${"x".repeat(120)}.Σ`)).toBe(true);
     expect(skips(`${"a".repeat(93)}.tarball.gz`)).toBe(false);
     expect(fileName({ key: "env", name: ".env" })).toBe("env-env");
     expect(
