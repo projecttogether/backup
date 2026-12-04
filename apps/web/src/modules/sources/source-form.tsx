@@ -45,12 +45,12 @@ import { AgentTokenDialog, useDayName, useRetentionText } from "./parts";
 /** The OAuth scope the service account needs (domain-wide delegation). */
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 
-/** The read scopes of the HubSpot private app (docs/sources.md lists them too). */
+/** The read scopes of the HubSpot service key (docs/sources.md lists them too). */
 export const HUBSPOT_SCOPES = [
   "crm.objects.contacts.read",
   "crm.objects.companies.read",
   "crm.objects.deals.read",
-  "tickets",
+  "crm.objects.tickets.read",
   "crm.objects.owners.read",
   "sales-email-read",
   "crm.schemas.contacts.read",

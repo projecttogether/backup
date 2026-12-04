@@ -365,7 +365,7 @@ describe("source form", () => {
     expect(body.secrets).toEqual({});
   });
 
-  it("asks for a HubSpot private app's access token, with the scopes it needs", async () => {
+  it("asks for a HubSpot service key, with the scopes it needs", async () => {
     const fetch = stubApi({
       "GET /target": { body: target() },
       "POST /sources": { status: 201, body: { source: hubspotSource(), token: null } },
@@ -373,7 +373,7 @@ describe("source form", () => {
     const user = userEvent.setup();
     const { router } = renderPage(<NewSourcePage kind="hubspot" />);
     await user.type(await screen.findByLabelText("Name"), "CRM");
-    expect(screen.getByText(/Settings → Integrations → Private Apps/)).toBeVisible();
+    expect(screen.getByText(/Development → Keys → Service keys/)).toBeVisible();
     const scopes = screen.getByRole("region", { name: "Read scopes" });
     expect(within(scopes).getByText("crm.objects.contacts.read")).toBeVisible();
     expect(within(scopes).getByText("sales-email-read")).toBeVisible();

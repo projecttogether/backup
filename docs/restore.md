@@ -146,7 +146,8 @@ restic restore <snapshot> --target ./restore
 
 Each object's records are in `<object>/records-*.ndjson`, one JSON object
 per line; `properties/`, `owners.json` and `pipelines/` explain their
-values, and `associations/` links them. HubSpot has no import of a whole
+values, and `associations/` links them (each pair's `labels.json` names
+the association types). HubSpot has no import of a whole
 export: take the records you need. HubSpot's import takes CSV files, for
 example:
 

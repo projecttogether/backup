@@ -207,21 +207,28 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   renamed into place; the clone is removed, also on failure. A missing
   wiki ("not found") is no wiki; a repository that cannot be listed is
   kept, and the run fails when none can be listed.
-- **HubSpot:** `sources/hubspot.ts`, with a private app's token, at most
-  three requests at a time and about nine a second; a 429 is waited out
+- **HubSpot:** `sources/hubspot.ts`, with a service key (or a legacy
+  private app's token), at most three requests at a time and about nine a
+  second; a 429 holds back every request, also those already waiting
   (`Retry-After`, else 10 seconds), the daily limit and a refused token
   fail the run. `list` reads the whole account: each object's property
-  names, its IDs (CRM v3 list, in pages of 100), its records (batch read,
-  100 per request, every property), and the associations of the record
-  types (v4 batch read, 1,000 per request, 100 if HubSpot refuses that
-  many). Records are written, sorted by ID, into files of the spool
+  names (also the sensitive tiers; a tier whose values the key may not
+  read is a warning), its IDs (CRM v3 list, in pages of 100), its records
+  (batch read, 100 per request, every property), the association types and
+  labels of each pair, and the associations of the record types (v4 batch
+  read, 1,000 per request; a record with more pages is asked for again
+  with its cursor). A batch answer must account for every ID (a record, or
+  an `OBJECT_NOT_FOUND` error naming it); anything else fails that object
+  or pair, whose files are then kept. Records are written, sorted by ID, into files of the spool
   (`DATA_DIR/outline/<source id>/spool`, beside the copy) of at most 5,000
   lines; a file ends after a line whose ID's hash is a multiple of 2,000
   (and at least 1,000 lines), so that a record added or deleted changes
   one file. Each file's version is its SHA-256. `fetch` moves the files
   asked for into the copy (a rename; a copy under a temporary name across
   file systems), `close` removes the spool. The IDs are kept as numbers (8
-  bytes each); only a few batches of records are in memory at once. An
+  bytes each); only a few batches of records are in memory at once, and
+  the associations of one batch, handed on as soon as the records before
+  them are complete. An
   object HubSpot refuses (403) is an error line, and its folders are kept.
 
 ## The target

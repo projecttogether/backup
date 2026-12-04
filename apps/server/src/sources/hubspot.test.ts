@@ -1,18 +1,42 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../core/crypto";
-import { ASSOCIATION_PAIRS, hubspotOutline, missingScopes, spoolDir, testHubSpot } from "./hubspot";
+import {
+  ASSOCIATION_PAIRS,
+  HubSpotClient,
+  hubspotOutline,
+  missingScopes,
+  spoolDir,
+  testHubSpot,
+} from "./hubspot";
 import type { OutlineItem } from "./outline";
 import type { SourceRow } from "./service";
+
+// The spool's writes go through `open`: a test makes them take fewer bytes at once.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 
 type Account = {
   /** Record IDs by object, in the order the list answers them. */
   records: Record<string, number[]>;
   /** Associated IDs, by "<from>-<to>" and the from ID. */
   associations?: Record<string, Record<number, number[]>>;
+  /** Errors of the association batch reads, by "<from>-<to>" (the answer is then a 207). */
+  associationErrors?: Record<string, unknown[]>;
+  /** Pairs whose association batch reads HubSpot answers with 400. */
+  badRequest?: string[];
+  /** Association types and labels, by "<from>-<to>". */
+  labels?: Record<string, { category: string; typeId: number; label: string | null }[]>;
+  /** Properties listed only with their tier; a refused tier answers 403 to reads of its values. */
+  sensitive?: { object: string; tier: string; names: string[]; refused?: boolean }[];
+  /** Records a batch read leaves out, by object, with the error it sends (none: a short answer). */
+  dropped?: Record<string, { ids: number[]; error?: unknown }>;
   /** Objects whose every request HubSpot refuses (a missing scope). */
   refused?: string[];
   /** Answers 429 to the first request of a path, once. */
@@ -28,6 +52,7 @@ const PROPERTIES = ["email", "firstname", "hs_object_id", "lastname"];
 function fakeHubSpot(account: Account) {
   const calls: string[] = [];
   const batchReads: { object: string; properties: string[]; ids: string[] }[] = [];
+  const associationReads: { pair: string; inputs: { id: string; after?: string }[] }[] = [];
   let tooMany = account.tooMany ? 1 : 0;
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
@@ -87,9 +112,21 @@ function fakeHubSpot(account: Account) {
     }
     const pipeline = /^\/crm\/v3\/pipelines\/(deals|tickets)$/.exec(url.pathname);
     if (pipeline) return json({ results: [{ id: "default", label: "Pipeline", stages: [] }] });
-    if (/^\/crm\/v3\/properties\/[a-z]+$/.test(url.pathname)) {
+    const properties = /^\/crm\/v3\/properties\/([a-z]+)$/.exec(url.pathname);
+    if (properties) {
+      const tier = url.searchParams.get("dataSensitivity");
+      const names = tier
+        ? (account.sensitive ?? [])
+            .filter((entry) => entry.object === properties[1] && entry.tier === tier)
+            .flatMap((entry) => entry.names)
+        : [...PROPERTIES].reverse();
       return json({
-        results: [...PROPERTIES].reverse().map((name) => ({ name, label: name, type: "string" })),
+        results: names.map((name) => ({
+          name,
+          label: name,
+          type: "string",
+          dataSensitivity: tier ?? "non_sensitive",
+        })),
       });
     }
     const list = /^\/crm\/v3\/objects\/([a-z]+)$/.exec(url.pathname);
@@ -106,6 +143,35 @@ function fakeHubSpot(account: Account) {
         properties: body.properties,
         ids: body.inputs.map((item) => item.id),
       });
+      const sensitive = (account.sensitive ?? []).filter((entry) => entry.object === read[1]);
+      const refused = sensitive.find(
+        (entry) => entry.refused && entry.names.some((name) => body.properties.includes(name)),
+      );
+      if (refused) {
+        return json(
+          {
+            status: "error",
+            category: "MISSING_SCOPES",
+            errors: [
+              { context: { requiredGranularScopes: [`crm.objects.${read[1]}.${refused.tier}.read`] } },
+            ],
+          },
+          403,
+        );
+      }
+      const dropped = account.dropped?.[read[1]!];
+      if (dropped && body.inputs.some((item) => dropped.ids.includes(Number(item.id)))) {
+        return json(
+          {
+            status: "COMPLETE",
+            results: body.inputs
+              .filter((item) => !dropped.ids.includes(Number(item.id)))
+              .map((item) => ({ id: item.id, properties: { hs_object_id: item.id } })),
+            ...(dropped.error ? { numErrors: 1, errors: [dropped.error] } : {}),
+          },
+          dropped.error ? 207 : 200,
+        );
+      }
       const found = body.inputs.filter((item) => !account.deleted?.includes(Number(item.id)));
       const missing = body.inputs.filter((item) => account.deleted?.includes(Number(item.id)));
       return json(
@@ -119,6 +185,12 @@ function fakeHubSpot(account: Account) {
               firstname: `First ${item.id}`,
               lastname: null,
               email: `person${item.id}@example.org`,
+              ...Object.fromEntries(
+                sensitive
+                  .flatMap((entry) => entry.names)
+                  .filter((name) => body.properties.includes(name))
+                  .map((name) => [name, `${name}-${item.id}`]),
+              ),
             },
             createdAt: "2026-01-01T00:00:00Z",
             updatedAt: "2026-02-01T00:00:00Z",
@@ -141,43 +213,41 @@ function fakeHubSpot(account: Account) {
         missing.length > 0 ? 207 : 200,
       );
     }
+    const labels = /^\/crm\/v4\/associations\/([a-z]+)\/([a-z]+)\/labels$/.exec(url.pathname);
+    if (labels) return json({ results: account.labels?.[`${labels[1]}-${labels[2]}`] ?? [] });
     const associations = /^\/crm\/v4\/associations\/([a-z]+)\/([a-z]+)\/batch\/read$/.exec(url.pathname);
     if (associations) {
-      const pair = account.associations?.[`${associations[1]}-${associations[2]}`] ?? {};
-      const body = JSON.parse(String(init?.body)) as { inputs: { id: string }[] };
-      return json({
-        status: "COMPLETE",
-        results: body.inputs
-          .filter((item) => pair[Number(item.id)])
-          .map((item) => ({
-            from: { id: item.id },
-            ...page(
-              pair[Number(item.id)]!.map((id) => ({
-                toObjectId: id,
-                associationTypes: [{ category: "HUBSPOT_DEFINED", typeId: 1, label: null }],
-              })),
-              null,
-            ),
-          }))
-          .map(({ results, ...rest }) => ({ ...rest, to: results })),
-      });
-    }
-    const more = /^\/crm\/v4\/objects\/([a-z]+)\/(\d+)\/associations\/([a-z]+)$/.exec(url.pathname);
-    if (more) {
-      const targets = account.associations?.[`${more[1]}-${more[3]}`]?.[Number(more[2])] ?? [];
+      const key = `${associations[1]}-${associations[2]}`;
+      const pair = account.associations?.[key] ?? {};
+      const body = JSON.parse(String(init?.body)) as { inputs: { id: string; after?: string }[] };
+      associationReads.push({ pair: key, inputs: body.inputs });
+      if (account.badRequest?.includes(key)) {
+        return json({ status: "error", category: "VALIDATION_ERROR", message: "Invalid input" }, 400);
+      }
+      const errors = account.associationErrors?.[key];
       return json(
-        page(
-          targets.map((id) => ({
-            toObjectId: id,
-            associationTypes: [{ category: "HUBSPOT_DEFINED", typeId: 1, label: null }],
-          })),
-          url.searchParams.get("after"),
-        ),
+        {
+          status: "COMPLETE",
+          results: body.inputs
+            .filter((item) => pair[Number(item.id)])
+            .map((item) => {
+              const { results, ...paging } = page(
+                pair[Number(item.id)]!.map((id) => ({
+                  toObjectId: id,
+                  associationTypes: [{ category: "HUBSPOT_DEFINED", typeId: 1, label: null }],
+                })),
+                item.after ?? null,
+              );
+              return { from: { id: item.id }, to: results, ...paging };
+            }),
+          ...(errors ? { numErrors: errors.length, errors } : {}),
+        },
+        errors ? 207 : 200,
       );
     }
     return json({ status: "error", message: "Not found" }, 404);
   }) as typeof fetch;
-  return { fetchImpl, calls, batchReads };
+  return { fetchImpl, calls, batchReads, associationReads };
 }
 
 let source: SourceRow;
@@ -207,6 +277,40 @@ const files = (items: OutlineItem[]) =>
   Object.fromEntries(
     items.filter((item) => item.content === undefined).map((item) => [item.path, item.version]),
   );
+
+/** Virtual time: a wait ends once everything that can run ran, the earliest wait first. */
+function virtualClock() {
+  let time = 0;
+  let order = 0;
+  const timers: { at: number; order: number; resolve: () => void }[] = [];
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return {
+    now: () => time,
+    delay: (ms: number) =>
+      new Promise<void>((resolve) => {
+        order += 1;
+        timers.push({ at: time + ms, order, resolve });
+      }),
+    async run<T>(work: Promise<T>): Promise<T> {
+      let done = false;
+      work.then(
+        () => (done = true),
+        () => (done = true),
+      );
+      for (;;) {
+        await settle();
+        if (done) return work;
+        timers.sort((a, b) => a.at - b.at || a.order - b.order);
+        const next = timers.shift();
+        if (!next) throw new Error("Nothing is waiting, and the work did not end");
+        time = Math.max(time, next.at);
+        next.resolve();
+      }
+    },
+  };
+}
 
 describe("the HubSpot export", () => {
   beforeEach(async () => {
@@ -381,6 +485,7 @@ describe("the HubSpot export", () => {
     expect(listing.keep!("properties/tickets.json")).toBe(true);
     expect(listing.keep!("pipelines/tickets.json")).toBe(true);
     expect(listing.keep!("associations/contacts-tickets/from-1.ndjson")).toBe(true);
+    expect(listing.keep!("associations/contacts-tickets/labels.json")).toBe(true);
     expect(listing.keep!("contacts/records-1.ndjson")).toBe(false);
     expect(listing.keep!("pipelines/deals.json")).toBe(false);
     // No request for associations with tickets.
@@ -392,23 +497,213 @@ describe("the HubSpot export", () => {
     );
   });
 
-  it("reads every page of a record's associations", async () => {
+  it("reads every page of a record's associations from the batch read, with the record's cursor", async () => {
     const fake = fakeHubSpot({
-      records: { contacts: [1], emails: [11, 12, 13, 14, 15] },
-      associations: { "contacts-emails": { 1: [15, 11, 13, 12, 14] } },
+      records: { contacts: [1, 2, 3], emails: [11, 12, 13, 14, 15] },
+      associations: { "contacts-emails": { 1: [12, 11], 2: [15, 11, 13, 12, 14], 3: [13] } },
     });
-    await outlineOf(fake.fetchImpl).list();
-    const [line] = await lines(path.join(spoolDir(source.id), "associations/contacts-emails/from-1.ndjson"));
-    expect((line as unknown as { to: { id: string }[] }).to.map((target) => target.id)).toEqual([
-      "11",
-      "12",
-      "13",
-      "14",
-      "15",
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.errors).toEqual([]);
+    const found = (await lines(
+      path.join(spoolDir(source.id), "associations/contacts-emails/from-1.ndjson"),
+    )) as unknown as { from: string; to: { id: string }[] }[];
+    expect(found.map((line) => [line.from, line.to.map((target) => target.id)])).toEqual([
+      ["1", ["11", "12"]],
+      ["2", ["11", "12", "13", "14", "15"]],
+      ["3", ["13"]],
     ]);
+    // Only the record with more pages is asked for again, with its cursor, at the batch endpoint.
     expect(
-      fake.calls.filter((call) => call === "GET /crm/v4/objects/contacts/1/associations/emails"),
-    ).toHaveLength(2);
+      fake.associationReads.filter((read) => read.pair === "contacts-emails").map((read) => read.inputs),
+    ).toEqual([
+      [{ id: "1" }, { id: "2" }, { id: "3" }],
+      [{ id: "2", after: "2" }],
+      [{ id: "2", after: "4" }],
+    ]);
+    expect(fake.calls.some((call) => call.startsWith("GET /crm/v4/objects/"))).toBe(false);
+  });
+
+  it("keeps a pair's folder when a batch answer of associations has errors it does not explain", async () => {
+    const fake = fakeHubSpot({
+      records: { contacts: [1, 2, 3], companies: [7], deals: [8] },
+      associations: { "contacts-companies": { 1: [7] }, "contacts-deals": { 1: [8] } },
+      associationErrors: {
+        // A record HubSpot did not find, named in the error's context: explained.
+        "contacts-deals": [
+          {
+            status: "error",
+            category: "OBJECT_NOT_FOUND",
+            subCategory: "crm.associations.NO_ASSOCIATIONS_FOUND",
+            context: { fromObjectId: ["2"] },
+            message: "No deal is associated with contact 2.",
+          },
+        ],
+        // Anything else: the answer is incomplete.
+        "contacts-companies": [
+          { status: "error", category: "INTERNAL_ERROR", message: "Something went wrong" },
+        ],
+      },
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.errors).toEqual([
+      "HubSpot could not read the associations of contacts with companies completely",
+    ]);
+    const paths = listing.items.map((item) => item.path);
+    expect(paths.some((file) => file.startsWith("associations/contacts-companies/from-"))).toBe(false);
+    expect(listing.keep!("associations/contacts-companies/from-1.ndjson")).toBe(true);
+    expect(paths).toContain("associations/contacts-deals/from-1.ndjson");
+    expect(listing.keep!("associations/contacts-deals/from-1.ndjson")).toBe(false);
+  });
+
+  it("keeps an object whose batch read leaves out records without saying they were not found", async () => {
+    const fake = fakeHubSpot({
+      records: { contacts: [1, 2, 3], companies: [7, 8], deals: [9] },
+      dropped: {
+        // A short answer, without an error.
+        contacts: { ids: [2] },
+        // An error that says "not exist" only in its message.
+        companies: {
+          ids: [8],
+          error: {
+            status: "error",
+            category: "VALIDATION_ERROR",
+            message: "Could not get some COMPANY objects, they may be deleted or not exist.",
+          },
+        },
+      },
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.errors).toEqual([
+      "HubSpot did not send every record to read contacts",
+      "HubSpot could not read companies completely",
+    ]);
+    const paths = listing.items.map((item) => item.path);
+    expect(paths.some((file) => file.startsWith("contacts/") || file.startsWith("companies/"))).toBe(false);
+    expect(listing.keep!("contacts/records-1.ndjson")).toBe(true);
+    expect(listing.keep!("properties/companies.json")).toBe(true);
+    expect(paths).toContain("deals/records-9.ndjson");
+  });
+
+  it("reads the sensitive properties, and warns when the key may not read a tier", async () => {
+    const fake = fakeHubSpot({
+      records: { contacts: [1, 2] },
+      sensitive: [
+        { object: "contacts", tier: "sensitive", names: ["passport_number"] },
+        { object: "contacts", tier: "highly_sensitive", names: ["health_note"], refused: true },
+      ],
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.errors).toEqual([]);
+    expect(listing.warnings).toEqual([
+      "HubSpot refused to read the highly sensitive properties of contacts: the access token lacks the scope crm.objects.contacts.highly_sensitive.read; the export leaves out their values",
+    ]);
+    // Every definition is saved, also of the tier the key may not read.
+    const definitions = JSON.parse(
+      String(listing.items.find((item) => item.path === "properties/contacts.json")!.content),
+    ) as { name: string }[];
+    expect(definitions.map((definition) => definition.name)).toEqual([
+      "email",
+      "firstname",
+      "health_note",
+      "hs_object_id",
+      "lastname",
+      "passport_number",
+    ]);
+    const records = await lines(path.join(spoolDir(source.id), "contacts/records-1.ndjson"));
+    expect(records.map((record) => record.properties.passport_number)).toEqual([
+      "passport_number-1",
+      "passport_number-2",
+    ]);
+    expect(records.some((record) => "health_note" in record.properties)).toBe(false);
+  });
+
+  it("saves the association types and labels of both directions of each pair", async () => {
+    const fake = fakeHubSpot({
+      records: { contacts: [1], companies: [7] },
+      labels: {
+        "contacts-companies": [
+          { category: "USER_DEFINED", typeId: 28, label: "Decision maker" },
+          { category: "HUBSPOT_DEFINED", typeId: 1, label: "Primary" },
+        ],
+        "companies-contacts": [
+          { category: "USER_DEFINED", typeId: 27, label: "Decision maker" },
+          { category: "HUBSPOT_DEFINED", typeId: 2, label: "Primary" },
+        ],
+        "contacts-contacts": [{ category: "USER_DEFINED", typeId: 40, label: "Colleague" }],
+      },
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    const content = (file: string) =>
+      JSON.parse(String(listing.items.find((item) => item.path === file)!.content)) as unknown;
+    expect(content("associations/contacts-companies/labels.json")).toEqual({
+      "contacts-companies": [
+        { category: "HUBSPOT_DEFINED", typeId: 1, label: "Primary" },
+        { category: "USER_DEFINED", typeId: 28, label: "Decision maker" },
+      ],
+      "companies-contacts": [
+        { category: "HUBSPOT_DEFINED", typeId: 2, label: "Primary" },
+        { category: "USER_DEFINED", typeId: 27, label: "Decision maker" },
+      ],
+    });
+    expect(content("associations/contacts-contacts/labels.json")).toEqual({
+      "contacts-contacts": [{ category: "USER_DEFINED", typeId: 40, label: "Colleague" }],
+    });
+    expect(fake.calls).toContain("GET /crm/v4/associations/companies/contacts/labels");
+  });
+
+  it("reads associations in batches of 1,000, and keeps a pair HubSpot refuses without trying smaller batches", async () => {
+    const contacts = Array.from({ length: 1001 }, (_, index) => index + 1);
+    const fake = fakeHubSpot({
+      records: { contacts, companies: [7] },
+      associations: { "contacts-companies": { 1: [7], 1001: [7] } },
+      badRequest: ["contacts-contacts"],
+    });
+    const listing = await outlineOf(fake.fetchImpl).list();
+    const sizes = (pair: string) =>
+      fake.associationReads.filter((read) => read.pair === pair).map((read) => read.inputs.length);
+    expect(sizes("contacts-companies")).toEqual([1000, 1]);
+    expect(sizes("contacts-contacts")).toEqual([1000]);
+    expect(listing.errors).toEqual([
+      "HubSpot answered HTTP 400 to read the associations of contacts with contacts",
+    ]);
+    expect(listing.keep!("associations/contacts-contacts/from-1.ndjson")).toBe(true);
+    expect(listing.items.map((item) => item.path)).toContain("associations/contacts-companies/from-1.ndjson");
+  });
+
+  it("writes every byte of a spool file, also when a write takes fewer bytes than it was given", async () => {
+    const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(open).mockImplementation((async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      return new Proxy(handle, {
+        get(target, key) {
+          if (key === "write") {
+            // At most 7 bytes at a time.
+            return (data: string | Uint8Array, offset = 0, length?: number) => {
+              const bytes = typeof data === "string" ? Buffer.from(data) : data;
+              return target.write(bytes, offset, Math.min(length ?? bytes.length - offset, 7));
+            };
+          }
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === "function"
+            ? (value as (...rest: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      });
+    }) as typeof open);
+    try {
+      const listing = await outlineOf(fakeHubSpot({ records: { contacts: [1, 2, 3] } }).fetchImpl).list();
+      const item = listing.items.find((entry) => entry.path === "contacts/records-1.ndjson")!;
+      const written = await readFile(path.join(spoolDir(source.id), item.path));
+      expect((await lines(path.join(spoolDir(source.id), item.path))).map((record) => record.id)).toEqual([
+        "1",
+        "2",
+        "3",
+      ]);
+      expect(item.size).toBe(written.length);
+      expect(item.version).toBe(createHash("sha256").update(written).digest("hex"));
+    } finally {
+      vi.mocked(open).mockImplementation(actual.open);
+    }
   });
 
   it("moves the files it is asked for from the spool into the copy, and removes the spool when closed", async () => {
@@ -451,6 +746,32 @@ describe("the HubSpot export", () => {
       ok: false,
       message: "HubSpot refused to list contacts: the access token lacks the scope crm.objects.contacts.read",
     });
+  });
+
+  it("holds back the requests already waiting for their turn when HubSpot answers 429", async () => {
+    const clock = virtualClock();
+    const sent: number[] = [];
+    const fetchImpl = (async () => {
+      sent.push(clock.now());
+      return sent.length === 1
+        ? new Response(JSON.stringify({ status: "error", policyName: "TEN_SECONDLY_ROLLING" }), {
+            status: 429,
+            headers: { "retry-after": "2" },
+          })
+        : new Response(JSON.stringify({ results: [] }));
+    }) as typeof fetch;
+    const client = new HubSpotClient("pat-eu1-token", new AbortController().signal, {
+      fetchImpl,
+      baseUrl: "https://api.hubapi.test",
+      minIntervalMs: 100,
+      now: clock.now,
+      delay: clock.delay,
+    });
+    await clock.run(
+      Promise.all([1, 2, 3].map((n) => client.json(`/crm/v3/pipelines/deals?n=${n}`, "read the pipelines"))),
+    );
+    // The first request got the 429 at 0; the two waiting for 100 and 200 wait for its end too.
+    expect(sent).toEqual([0, 2000, 2100, 2200]);
   });
 
   it("reads the scopes of a refusal, and nothing else of it", () => {

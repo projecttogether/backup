@@ -26,7 +26,7 @@ Object Storage.
   their wikis, as git bundles, through a read-only token.
 - **HubSpot:** the CRM's contacts, companies, deals, tickets and
   activities with every property, their associations, the owners and the
-  pipelines, through a private app with read scopes.
+  pipelines, through a service key with read scopes.
 - **restic does the work:** encryption, deduplication, compression,
   snapshots, retention per source and integrity checks. One schedule and
   one retention per source; a daily upkeep.

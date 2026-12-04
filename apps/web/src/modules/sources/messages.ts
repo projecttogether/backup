@@ -24,7 +24,7 @@ export const messages = defineMessages({
     kindS3Bucket: "The files in an S3-compatible bucket, such as an app's uploads, through a read-only key.",
     kindGithub: "GitHub repositories with every branch and tag, and their wikis, through a read-only token.",
     kindHubSpot:
-      "Contacts, companies, deals, tickets and activities with every property, through a HubSpot private app.",
+      "Contacts, companies, deals, tickets and activities with every property, through a HubSpot service key.",
     chooseTitle: "Add source",
     chooseDescription: "Choose what to back up.",
     // Back up now
@@ -161,7 +161,7 @@ export const messages = defineMessages({
     // HubSpot
     hubspotTitle: "HubSpot",
     hubspotHelp:
-      "Create a private app in HubSpot (Settings → Integrations → Private Apps) with these read scopes, and paste its access token.",
+      "Create a service key in HubSpot (Development → Keys → Service keys) with these read scopes, and paste the key. A legacy private app's token works too.",
     hubspotScopes: "Read scopes",
     accessToken: "Access token",
     // Buttons and results

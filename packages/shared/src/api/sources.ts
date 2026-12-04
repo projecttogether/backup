@@ -23,7 +23,7 @@ import {
  *   github        GitHub repositories and their wikis, each a git bundle,
  *                 through a read-only token (git)
  *   hubspot       HubSpot's CRM: records with every property, their associations,
- *                 owners, pipelines and property definitions (a private app's token)
+ *                 owners, pipelines and property definitions (a service key)
  * Secrets (keys, client secrets) are write-only: the API answers with hints.
  */
 
@@ -193,7 +193,7 @@ export const githubConfigViewSchema = z.object({
 export const hubspotConfigSchema = z.object({});
 export type HubSpotConfig = z.infer<typeof hubspotConfigSchema>;
 
-/** The access token of a private app with read scopes. */
+/** A service key (or a legacy private app's token) with read scopes. */
 export const hubspotSecretsInputSchema = z.object({ accessToken: secretInput(500) });
 
 export const hubspotConfigViewSchema = hubspotConfigSchema.extend({

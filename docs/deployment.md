@@ -476,5 +476,5 @@ copied) is on its page in the app.
   ([The bucket](#the-bucket)).
 - Use read-only access for the sources: the service account's Drive scope
   is `drive.readonly`; Personio credentials, the keys of S3 bucket
-  sources and GitHub tokens need only read permissions; HubSpot's private
-  app has only read scopes.
+  sources and GitHub tokens need only read permissions; HubSpot's service
+  key has only read scopes.
