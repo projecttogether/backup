@@ -2,9 +2,8 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resetConfigForTests } from "../config";
 import { encryptSecret } from "../core/crypto";
-import { employeesCsv, exportPersonio, personFolder, plainValue } from "./personio";
+import { employeesCsv, personFolder, personioOutline, plainValue } from "./personio";
 import type { SourceRow } from "./service";
 
 /** A stand-in for Personio's API: v2 token, v1 attributes and employees, v2 documents. */
@@ -89,7 +88,7 @@ function fakePersonio(options: {
   return { fetchImpl, calls };
 }
 
-let dataDir: string;
+let root: string;
 const source = (documents = true) =>
   ({
     id: "11111111-1111-4111-8111-111111111111",
@@ -97,17 +96,22 @@ const source = (documents = true) =>
     secrets: { clientSecret: encryptSecret("secret") },
   }) as unknown as SourceRow;
 
-describe("the Personio export", () => {
-  beforeEach(async () => {
-    dataDir = await mkdtemp(path.join(os.tmpdir(), "backups-personio-"));
-    process.env.DATA_DIR = dataDir;
-    resetConfigForTests();
-  });
-  afterEach(async () => {
-    await rm(dataDir, { recursive: true, force: true });
+const outlineOf = (fetchImpl: typeof fetch, documents = true) =>
+  personioOutline(source(documents), {
+    signal: new AbortController().signal,
+    log: async () => undefined,
+    fetchImpl,
   });
 
-  it("writes people, attributes and documents, and downloads each document once", async () => {
+describe("the Personio export", () => {
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "backups-personio-"));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("lists people, attributes and documents, and downloads the documents it is given", async () => {
     const documents = {
       "7": [
         { id: 101, name: "Contract.pdf", body: "contract" },
@@ -115,86 +119,91 @@ describe("the Personio export", () => {
       ],
     };
     const fake = fakePersonio({ documents });
-    const log: string[] = [];
-    const options = {
-      signal: new AbortController().signal,
-      log: async (line: string) => void log.push(line),
-      fetchImpl: fake.fetchImpl,
-    };
-    const result = await exportPersonio(source(), options);
-    expect(result).toMatchObject({ people: 2, documents: 2, warnings: [], errors: [] });
-
-    const root = path.join(dataDir, "staging", source().id);
-    expect((await readdir(root)).sort()).toEqual(
+    const outline = outlineOf(fake.fetchImpl);
+    const listing = await outline.list();
+    expect(listing.warnings).toEqual([]);
+    expect(listing.items.map((item) => item.path).sort()).toEqual(
       [
         "attributes.json",
         "document-categories.json",
-        "documents",
+        "documents/7 Lovelace, Ada/101 Contract.pdf",
+        "documents/7 Lovelace, Ada/102 Payslip 2026 10.pdf",
+        "documents/7 Lovelace, Ada/documents.json",
+        "documents/9 Hopper, Grace/documents.json",
         "employees.csv",
         "employees.json",
         "export.json",
       ].sort(),
     );
-    const csv = await readFile(path.join(root, "employees.csv"), "utf8");
-    expect(csv).toBe("﻿ID,First name,Last name,Department\r\n7,Ada,Lovelace,Research\r\n9,Grace,Hopper,\r\n");
-    const ada = path.join(root, "documents", "7 Lovelace, Ada");
-    expect((await readdir(ada)).sort()).toEqual([
-      "101 Contract.pdf",
-      "102 Payslip 2026 10.pdf",
-      "documents.json",
-    ]);
-    expect(await readFile(path.join(ada, "101 Contract.pdf"), "utf8")).toBe("contract");
+    const csv = listing.items.find((item) => item.path === "employees.csv")!;
+    expect(csv.content).toBe(
+      "﻿ID,First name,Last name,Department\r\n7,Ada,Lovelace,Research\r\n9,Grace,Hopper,\r\n",
+    );
+    // A list's version is its content's hash: an unchanged list is not saved again.
+    expect(
+      (await outlineOf(fake.fetchImpl).list()).items.find((item) => item.path === "employees.csv")!.version,
+    ).toBe(csv.version);
+    const contract = listing.items.find((item) => item.path.endsWith("101 Contract.pdf"))!;
+    expect(contract).toMatchObject({ version: "8", size: 8, modTime: null });
+    expect(contract.content).toBeUndefined();
 
-    // The second run downloads nothing again; a document gone in Personio leaves the copy.
     fake.calls.length = 0;
-    documents["7"].pop();
-    await exportPersonio(source(), options);
-    expect(fake.calls.filter((call) => call.includes("/download"))).toEqual([]);
-    expect((await readdir(ada)).sort()).toEqual(["101 Contract.pdf", "documents.json"]);
+    expect(await outline.fetch([contract], root)).toEqual([]);
+    expect(fake.calls).toEqual(["GET /v2/document-management/documents/101/download"]);
+    expect(await readFile(path.join(root, contract.path), "utf8")).toBe("contract");
+    expect(await readdir(path.join(root, "documents", "7 Lovelace, Ada"))).toEqual(["101 Contract.pdf"]);
   });
 
-  it("goes on without documents when Personio refuses them, with a warning", async () => {
+  it("goes on without documents when Personio refuses them, with a warning, and keeps their files", async () => {
     const fake = fakePersonio({ documents: {}, refuseDocs: true });
-    const result = await exportPersonio(source(), {
-      signal: new AbortController().signal,
-      log: async () => undefined,
-      fetchImpl: fake.fetchImpl,
-    });
-    expect(result.people).toBe(2);
-    expect(result.warnings.join(" ")).toMatch(/could not be read/);
+    const listing = await outlineOf(fake.fetchImpl).list();
+    expect(listing.items.some((item) => item.path === "employees.json")).toBe(true);
+    expect(listing.warnings!.join(" ")).toMatch(/could not be read/);
+    expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(true);
+    expect(listing.keep!("employees.json")).toBe(false);
   });
 
-  it("never empties a person's copy when Personio answers without the list", async () => {
+  it("never drops a person's documents when Personio answers without the list", async () => {
     const documents = { "7": [{ id: 101, name: "Contract.pdf", body: "contract" }] };
     const fake = fakePersonio({ documents });
-    const options = {
-      signal: new AbortController().signal,
-      log: async () => undefined,
-      fetchImpl: fake.fetchImpl,
-    };
-    await exportPersonio(source(), options);
     const broken = (async (input: string | URL | Request, init?: RequestInit) =>
-      String(input).includes("/v2/document-management/documents?")
+      String(input).includes("/v2/document-management/documents?owner_id=7")
         ? new Response(JSON.stringify({ unexpected: true }), {
             headers: { "content-type": "application/json" },
           })
         : fake.fetchImpl(input, init)) as typeof fetch;
-    const result = await exportPersonio(source(), { ...options, fetchImpl: broken });
-    expect(result.warnings.join(" ")).toMatch(/could not be read/);
-    const ada = path.join(dataDir, "staging", source().id, "documents", "7 Lovelace, Ada");
-    expect(await readdir(ada)).toContain("101 Contract.pdf");
+    const listing = await outlineOf(broken).list();
+    expect(listing.warnings!.join(" ")).toMatch(/could not be read/);
+    expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(true);
+    // Grace's list came: documents gone from it leave the copy.
+    expect(listing.keep!("documents/9 Hopper, Grace/55 Old.pdf")).toBe(false);
   });
 
-  it("fails when the credential is wrong", async () => {
-    const fake = fakePersonio({ documents: {} });
+  it("leaves documents out when they are switched off", async () => {
+    const fake = fakePersonio({ documents: { "7": [{ id: 101, name: "Contract.pdf", body: "contract" }] } });
+    const listing = await outlineOf(fake.fetchImpl, false).list();
+    expect(listing.items.some((item) => item.path.startsWith("documents/"))).toBe(false);
+    expect(listing.keep!("documents/7 Lovelace, Ada/101 Contract.pdf")).toBe(false);
+  });
+
+  it("reports a document Personio does not hand out, and fails when the credential is wrong", async () => {
+    const fake = fakePersonio({ documents: { "7": [{ id: 101, name: "Contract.pdf", body: "contract" }] } });
+    const outline = outlineOf(fake.fetchImpl);
+    const listing = await outline.list();
+    const contract = listing.items.find((item) => item.path.endsWith("101 Contract.pdf"))!;
+    const missing = { ...contract, path: "documents/7 Lovelace, Ada/999 Gone.pdf" };
+    expect(await outline.fetch([missing], root)).toEqual([
+      { path: missing.path, message: "not in the list of documents" },
+    ]);
+
     const wrong = source();
     wrong.secrets = { clientSecret: encryptSecret("wrong") };
     await expect(
-      exportPersonio(wrong, {
+      personioOutline(wrong, {
         signal: new AbortController().signal,
         log: async () => undefined,
         fetchImpl: fake.fetchImpl,
-      }),
+      }).list(),
     ).rejects.toThrow(/refused the client ID or secret/);
   });
 

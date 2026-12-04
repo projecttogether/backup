@@ -1,27 +1,23 @@
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 import type { S3BucketConfig, SourceTest } from "@backup/shared/api/sources";
-import {
-  checkRoom,
-  freeBytes,
-  itemErrors,
-  rclone,
-  rcloneSummary,
-  stagingDir,
-  type CopyResult,
-} from "./google-drive";
+import { freeBytes, outlineStateDir, stagingDir, type OutlineItem, type OutlineSource } from "./outline";
+import { copyListed, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
 import { sourceSecret, type SourceRow } from "./service";
 
 /*
  * An S3-compatible bucket through rclone, for example the files an app keeps
  * in a bucket, which its backup agent does not see. The remote exists only in
  * rclone's environment (provider Other: endpoint, region, the key); rclone
- * only reads from it, and copies the bucket's objects (or those in one
- * folder) into the source's local copy. Each run fetches only the objects
- * whose size or upload time changed; restic then backs up the copy.
+ * only reads from it. The backup (outline.ts) downloads only the objects
+ * (of the bucket, or of one folder in it) whose size or upload time changed.
  */
 
+/** The server's upload time stands for the modification time: no extra request per object. */
+const SERVER_TIME = ["--use-server-modtime"];
+
 /** The rclone remote of the source, and the bucket (and folder) on it. */
-export function remoteOf(source: Pick<SourceRow, "config">, secretAccessKey: string) {
+export function remoteOf(source: Pick<SourceRow, "config">, secretAccessKey: string): Remote {
   const bucket = source.config as S3BucketConfig;
   const env: Record<string, string> = {
     RCLONE_CONFIG_S3SOURCE_TYPE: "s3",
@@ -85,44 +81,42 @@ export async function testS3Bucket(source: SourceRow): Promise<SourceTest> {
   };
 }
 
-/**
- * Brings the local copy up to date. Errors about single objects become
- * warnings; any other error fails the copy before restic runs.
- */
-export async function copyS3Bucket(
+/** The source for the backup: lists the bucket (or folder), downloads the objects it is given. */
+export function s3BucketOutline(
   source: SourceRow,
   options: { signal: AbortSignal; log: (line: string) => Promise<void> },
-): Promise<CopyResult> {
+): OutlineSource {
   const remote = remoteOf(source, sourceSecret(source, "secretAccessKey"));
-  const root = stagingDir(source.id);
-  await mkdir(root, { recursive: true });
-  if ((await readdir(root)).length === 0) {
-    const { counted, result } = await size(remote, options.signal);
-    if (!counted) {
-      throw new Error(
-        `The bucket refused: ${rcloneSummary(result.errors, `rclone exited with ${result.code}`)}`,
-      );
-    }
-    await checkRoom(root, counted.bytes);
-    await options.log(`First copy: about ${Math.ceil(counted.bytes / 1e6)} MB in the bucket`);
-  }
-  await options.log("Copying the bucket");
-  // The server's upload time stands for the modification time: no extra request per object.
-  const result = await rclone(
-    ["sync", remote.path, root, "--fast-list", "--use-server-modtime", "--stats", "0"],
-    remote.env,
-    options.signal,
-  );
-  if (options.signal.aborted) throw new Error("Stopped");
-  const items = itemErrors(result, "Copying the bucket");
   return {
-    // rclone deletes nothing after such errors: objects deleted from the bucket stay until a run without errors.
-    warnings:
-      items.length > 0
-        ? [
-            `${items.length} object(s) could not be copied; objects deleted from the bucket stay in this backup`,
-          ]
-        : [],
-    errors: items.map((error) => `${error.object}: ${error.message}`.slice(0, 500)),
+    async list() {
+      await options.log("Listing the bucket");
+      const items: OutlineItem[] = [];
+      await listRemote(remote, {
+        args: ["--files-only", ...SERVER_TIME],
+        what: "The bucket",
+        signal: options.signal,
+        onEntry: (entry) => {
+          items.push({
+            path: entry.path,
+            version: `${entry.size}|${entry.modTime}`,
+            size: Math.max(0, entry.size),
+            modTime: new Date(entry.modTime),
+          });
+        },
+      });
+      return { items };
+    },
+    async fetch(batch, root) {
+      await mkdir(outlineStateDir(source.id), { recursive: true });
+      const { errors } = await copyListed(remote, {
+        paths: batch.map((item) => item.path),
+        destination: root,
+        listFile: path.join(outlineStateDir(source.id), "download.txt"),
+        args: SERVER_TIME,
+        what: "Downloading from the bucket",
+        signal: options.signal,
+      });
+      return errors.map((error) => ({ path: error.object, message: error.message }));
+    },
   };
 }

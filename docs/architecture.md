@@ -119,23 +119,75 @@ backup.tar` and keeps an upload session in memory.
 
 ## Google Drive, S3 buckets and Personio
 
-Each is copied into `DATA_DIR/staging/<source id>` and then backed up with
-`restic backup <folder>`. The copy stays between runs, so each run fetches
-only what changed.
+Each is backed up through an outline (`sources/outline.ts`): the copy in
+`DATA_DIR/staging/<source id>` holds every file of the last snapshot with
+its size and time but without content (sparse), and the manifest in
+`DATA_DIR/outline/<source id>` lists them with their version (size and
+time, or a hash) and the snapshot they are in (the parent). A source lists
+what it holds (`list`) and downloads what it is given (`fetch`); the
+outline does the rest:
+
+1. **Plan:** listed files that are new, changed (another version) or not as
+   the manifest says on disk are downloaded; files neither listed nor kept
+   (`keep`: their listing failed) leave the copy.
+2. **Parts:** the downloads are split into parts of half the free space (at
+   least 1 GB, at most 50,000 files). A changed file's empty version is
+   removed first, so a file there after the download holds its new content;
+   when a download fails, the empty version comes back and the snapshot
+   keeps the earlier version.
+3. **Snapshot:** `restic backup --parent <parent> --ignore-inode
+--ignore-ctime --verbose --json`: restic takes each file whose size and
+   time match the parent from it without reading. Times are whole seconds
+   (Node sets fractions inexactly; restic compares to the nanosecond). A
+   download with the size and time of the parent's version (changed within
+   the same second) gets one second more, or restic would keep that
+   version. Without a parent (a new outline), every file holds its content
+   and `--force` reads them all: restic would otherwise pick a parent of its
+   own. Every snapshot gets the tag `partial:<source id>` first.
+4. **Check:** restic reports each file it read (`verbose_status` new or
+   modified). A file read that the run did not download holds no content:
+   the run forgets the snapshot, starts a new outline (the next run
+   downloads everything) and fails. Files restic could not read (its JSON
+   errors on stderr, exit code 3) leave the manifest: the snapshot does not
+   hold them. Only then does the last part's snapshot become the source's
+   (`restic tag`, which saves it under a new ID), and the run forgets the
+   partial ones; a snapshot a restart or a failed check left behind is
+   forgotten with them by the next run.
+5. **Empty:** the manifest takes the downloaded files with the new parent
+   (written under a temporary name, then renamed), and they are emptied:
+   truncated to 0, then to their size, and their time set again.
+
+An entry enters the manifest only once a snapshot holds its file, and the
+manifest keeps every file of the parent until a checked snapshot replaces
+it: the download of a file the parent holds with the same size and time
+needs that entry for its extra second. A manifest that cannot be read, another target or data
+folder, or a parent no longer in the repository start a new outline (the
+copy is emptied and everything downloaded). A copy from before outlines (no
+manifest) is taken over: files whose size and time (to the millisecond,
+rclone's own test) match the listing are backed up as they are, not
+downloaded again.
 
 - **Google Drive:** rclone with a remote defined in its environment
   (`RCLONE_CONFIG_GDRIVE_*`: service account key, `impersonate`, scope
-  `drive.readonly`, shared drive or root folder, export formats), `rclone
-sync` per shared drive or folder. Errors about single files become
-  warnings; any other error fails the run before restic runs.
+  `drive.readonly`, shared drive or root folder, export formats). `rclone
+lsjson -R` per shared drive or folder lists it (Google Docs have no size
+  before their export; their time tells their changes); `rclone copy
+--files-from0 --no-check-dest` downloads a part (`sources/rclone.ts`).
+  rclone lists control characters in names as their pictures (␊ for a line
+  break) but writes them as they are: the outline uses the local names
+  (`localName`), the download list rclone's (`remoteName`).
+  Errors about single files become warnings; any other error fails the run
+  before restic runs.
 - **S3 bucket:** `sources/s3-bucket.ts`, rclone with a remote defined in
   its environment (`RCLONE_CONFIG_S3SOURCE_*`: provider `Other`, endpoint,
-  region, the key), `rclone sync` of the bucket or one folder in it, with
-  the server's upload time as modification time (no extra request per
-  object). The same rules for errors as Google Drive.
+  region, the key), listing and downloading as for Google Drive, with the
+  server's upload time as modification time (no extra request per object).
 - **Personio:** `sources/personio.ts`, with the v2 token (which v1
   endpoints accept; the v1 token as a fallback), at most about seven
-  requests per second, retries on 429 and 5xx.
+  requests per second, retries on 429 and 5xx. The lists (people,
+  attributes, each person's documents) are read while listing and saved as
+  files whose version is their hash; documents are downloaded by ID. A
+  person whose list failed keeps their folder as it is.
 
 ## The target
 

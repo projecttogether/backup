@@ -62,8 +62,9 @@ const schema = z
     WEB_DIST_DIR: optional(z.string()),
     MIGRATIONS_DIR: optional(z.string()),
     /**
-     * Local data: the copies of Google Drive and Personio between runs
-     * (`staging/`) and restic's cache (`cache/`). Keep it on a volume.
+     * Local data: the outlines of Google Drive, S3 buckets and Personio
+     * (`staging/`, with their manifests in `outline/`), the downloads of a run,
+     * and restic's cache (`cache/`). Keep it on a volume.
      */
     DATA_DIR: withDefault(z.string(), ".data"),
     /** The restic and rclone programs (the image has both on the PATH). */

@@ -36,6 +36,12 @@ export type Repository = {
 export const SNAPSHOT_HOST = "backup";
 
 export const sourceTag = (sourceId: string) => `source:${sourceId}`;
+/**
+ * The snapshots in between of a backup that downloads in several parts (its
+ * first, for example): each holds the parts so far. Never a source's
+ * snapshot; the backup forgets them once its snapshot is saved.
+ */
+export const partialTag = (sourceId: string) => `partial:${sourceId}`;
 export const SELF_TAG = "source:self";
 
 /** A failed restic command. `message` is safe to show admins (no secrets). */
@@ -107,6 +113,8 @@ type RunOptions = {
   signal?: AbortSignal;
   /** Called for each stdout line (JSON messages with --json). */
   onLine?: (line: string) => void;
+  /** Called for each stderr line (restic's JSON errors with --json). */
+  onErrorLine?: (line: string) => void;
   /** Keep stdout (default: true; false for large outputs read through onLine). */
   collect?: boolean;
   env?: Record<string, string>;
@@ -137,6 +145,7 @@ function collectOutput(child: ChildProcessWithoutNullStreams, options: RunOption
   let stdout = "";
   let stderr = "";
   let partial = "";
+  let partialError = "";
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -151,11 +160,18 @@ function collectOutput(child: ChildProcessWithoutNullStreams, options: RunOption
   child.stderr.on("data", (chunk: string) => {
     // Keep the end: the reason of a failure is in the last lines.
     stderr = (stderr + chunk).slice(-20_000);
+    if (options.onErrorLine) {
+      partialError += chunk;
+      const lines = partialError.split("\n");
+      partialError = lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) options.onErrorLine(line);
+    }
   });
   const done = new Promise<RunResult>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code) => {
       if (options.onLine && partial.trim()) options.onLine(partial);
+      if (options.onErrorLine && partialError.trim()) options.onErrorLine(partialError);
       resolve({ code, stdout, stderr });
     });
   });
@@ -239,6 +255,8 @@ export type BackupResult = {
   /** Items restic could not read (exit code 3): the snapshot exists without them. */
   incomplete: boolean;
   errors: string[];
+  /** The paths of the items restic could not read. */
+  unreadable: string[];
 };
 
 function statsOf(summary: Summary): RunStats {
@@ -251,10 +269,14 @@ function statsOf(summary: Summary): RunStats {
   };
 }
 
-/** Reads restic's JSON messages of a backup: the summary and per-item errors. */
-function backupReader() {
+/**
+ * Reads restic's JSON messages of a backup: the summary and per-item errors.
+ * `onRead` gets each file restic read (new or changed, with --verbose).
+ */
+function backupReader(onRead?: (file: string) => void) {
   let summary: Summary | null = null;
   const errors: string[] = [];
+  const unreadable: string[] = [];
   return {
     onLine(line: string) {
       let message: Record<string, unknown>;
@@ -264,6 +286,16 @@ function backupReader() {
         return;
       }
       if (message.message_type === "summary") summary = message as Summary;
+      if (
+        onRead &&
+        message.message_type === "verbose_status" &&
+        (message.action === "new" || message.action === "modified") &&
+        typeof message.item === "string" &&
+        !message.item.endsWith("/")
+      ) {
+        onRead(message.item);
+      }
+      if (message.message_type === "error" && typeof message.item === "string") unreadable.push(message.item);
       if (message.message_type === "error" && errors.length < 200) {
         const error = message.error as { message?: unknown } | string | undefined;
         const text = typeof error === "string" ? error : String(error?.message ?? "unknown error");
@@ -278,6 +310,7 @@ function backupReader() {
           stats: statsOf(summary),
           incomplete: code === EXIT.incomplete,
           errors,
+          unreadable,
         };
       }
       if (code === EXIT.interrupted) throw new ResticError("The backup was stopped", code);
@@ -301,18 +334,68 @@ const backupArgs = (tag: string) => [
   "30m",
 ];
 
-/** Backs up a directory (a local copy of Google Drive or Personio). */
-export async function backupDirectory(
+/**
+ * Backs up a source's local copy, an outline (sources/outline.ts): with
+ * `parent`, restic takes each file whose size and time match the parent
+ * snapshot from it, without reading the file. Inode and ctime do not count:
+ * emptying a file changes both. Without a parent, every file holds its
+ * content and restic reads them all (it would otherwise pick a parent of its
+ * own). `onRead` gets each file restic read.
+ */
+export async function backupOutlineDirectory(
   repository: Repository,
-  options: { tag: string; directory: string; signal?: AbortSignal },
+  options: {
+    tag: string;
+    directory: string;
+    parent: string | null;
+    onRead: (file: string) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<BackupResult> {
-  const reader = backupReader();
-  const result = await runRestic(repository, [...backupArgs(options.tag), options.directory], {
-    signal: options.signal,
-    onLine: reader.onLine,
-    collect: false,
-  });
+  const reader = backupReader(options.onRead);
+  const result = await runRestic(
+    repository,
+    [
+      ...backupArgs(options.tag),
+      "--verbose",
+      "--ignore-inode",
+      "--ignore-ctime",
+      ...(options.parent ? ["--parent", options.parent] : ["--force"]),
+      options.directory,
+    ],
+    { signal: options.signal, onLine: reader.onLine, onErrorLine: reader.onLine, collect: false },
+  );
   return reader.result(result.code, result.stderr);
+}
+
+/**
+ * Moves a snapshot from one tag to another. restic saves it anew under
+ * another ID, which comes back.
+ */
+export async function publishSnapshot(
+  repository: Repository,
+  id: string,
+  from: string,
+  to: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const result = await runOrThrow(
+    repository,
+    ["tag", "--json", "--retry-lock", "30m", "--add", to, "--remove", from, id],
+    "The snapshot could not be tagged",
+    { signal },
+  );
+  for (const line of result.stdout.split("\n")) {
+    try {
+      const message = JSON.parse(line) as { message_type?: unknown; new_snapshot_id?: unknown };
+      if (message.message_type === "changed" && typeof message.new_snapshot_id === "string") {
+        return message.new_snapshot_id;
+      }
+    } catch {
+      // Not a JSON line.
+    }
+  }
+  throw new ResticError("The snapshot could not be tagged: restic reported no new snapshot", result.code);
 }
 
 /** Backs up the output of a command (this app's pg_dump), as one file; no snapshot when the command fails. */
@@ -426,12 +509,14 @@ export type SnapshotInfo = {
   files: number | null;
 };
 
+/** The snapshots with the tag (any of the tags), newest first; all without one. */
 export async function listSnapshots(
   repository: Repository,
-  tag?: string,
+  tag?: string | string[],
   signal?: AbortSignal,
 ): Promise<SnapshotInfo[]> {
-  const args = ["snapshots", "--json", "--no-lock", ...(tag ? ["--tag", tag] : [])];
+  const tags = tag === undefined ? [] : Array.isArray(tag) ? tag : [tag];
+  const args = ["snapshots", "--json", "--no-lock", ...tags.flatMap((item) => ["--tag", item])];
   const timeout = AbortSignal.timeout(300_000);
   const result = await runOrThrow(repository, args, "The snapshots could not be listed", {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
