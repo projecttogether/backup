@@ -109,7 +109,8 @@ describe("GitHub backups through an outline, with the real git and restic", () =
     const tools = await publish("acme/tools", "tool.sh");
 
     const first = await run();
-    expect(first.log).toContain("Downloading 3 new or changed file(s)");
+    // Without GitHub's sizes, each bundle is a part of its own.
+    expect(first.log).toContain("Downloading 3 file(s) in 3 parts, a snapshot after each");
     expect(await bundleRefs(first.snapshotId, "acme/tools.bundle")).toEqual(
       sh(["ls-remote", path.join(base, "acme/tools.git")])
         .trim()

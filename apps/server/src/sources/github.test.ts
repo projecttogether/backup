@@ -1,12 +1,15 @@
 import type * as childProcess from "node:child_process";
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../core/crypto";
-import { githubOutline, refsVersion, testGithub, type GithubEndpoints } from "./github";
-import { outlineStateDir } from "./outline";
+import { git, gitEnv, githubOutline, refsVersion, testGithub, type GithubEndpoints } from "./github";
+import { outlineStateDir, planParts, stagingDir } from "./outline";
 import type { SourceRow } from "./service";
 
 // The real spawn, watched: git's arguments and environment are checked below.
@@ -211,6 +214,86 @@ describe("the GitHub source", () => {
       "GitHub refused every repository: acme/gone: not found, or the token may not read it (and 1 more)",
     );
   });
+
+  it("leaves GitHub's merge refs of pull requests out of the bundle, as out of the version", async () => {
+    const copy = await repository("acme/pulls", async (directory) => {
+      await commit(directory, "README.md", "Pulls\n");
+    });
+    // A pull request's head, and the merge of it that GitHub computes.
+    const bare = path.join(base, "acme/pulls.git");
+    sh(["switch", "-q", "-c", "topic"], copy);
+    await commit(copy, "topic.md", "A topic\n");
+    sh(["push", "-q", bare, "topic:refs/pull/1/head"], copy);
+    sh(["switch", "-q", "main"], copy);
+    sh(["merge", "-q", "--no-ff", "-m", "Merge", "topic"], copy);
+    sh(["push", "-q", bare, "HEAD:refs/pull/1/merge"], copy);
+    expect(sh(["ls-remote", bare])).toContain("\trefs/pull/1/merge\n");
+
+    const outline = outlineOf(["acme/pulls"]);
+    expect(await outline.fetch((await outline.list()).items, root)).toEqual([]);
+    const refs = sh(["ls-remote", path.join(root, "acme/pulls.bundle")]);
+    expect(refs).toContain("\trefs/heads/main\n");
+    expect(refs).toContain("\trefs/pull/1/head\n");
+    expect(refs).not.toContain("refs/pull/1/merge");
+  });
+
+  it("keeps a wiki the last snapshot holds once GitHub no longer finds it", async () => {
+    // acme/tools has no wiki: one never backed up is no wiki.
+    const never = await outlineOf(["acme/tools"]).list();
+    expect(never.warnings).toEqual([]);
+    expect(never.keep!("acme/tools.wiki.bundle")).toBe(false);
+
+    // The copy holds every file of the last snapshot, empty.
+    const placeholder = path.join(stagingDir(SOURCE_ID), "acme/tools.wiki.bundle");
+    await mkdir(path.dirname(placeholder), { recursive: true });
+    await writeFile(placeholder, "");
+    try {
+      const listing = await outlineOf(["acme/tools"]).list();
+      expect(listing.items.map((item) => item.path)).toEqual(["acme/tools.bundle"]);
+      expect(listing.keep!("acme/tools.wiki.bundle")).toBe(true);
+      expect(listing.keep!("acme/tools.bundle")).toBe(false);
+      expect(listing.errors).toEqual([]);
+      expect(listing.warnings).toEqual([
+        "acme/tools: the wiki is gone or can no longer be read; the snapshot keeps its last backup",
+      ]);
+    } finally {
+      await rm(stagingDir(SOURCE_ID), { recursive: true, force: true });
+    }
+  });
+
+  it("gives each bundle of unknown size a part of its own", async () => {
+    const outline = outlineOf(["acme/site", "acme/tools"]);
+    const listing = await outline.list();
+    expect(listing.items.map((item) => item.size)).toEqual([null, null, null]);
+    // Even the smallest part the backup plans (1 GB) takes one of them only.
+    expect(planParts(listing.items, 1e9, outline.unknownSize).map((part) => part.length)).toEqual([1, 1, 1]);
+  });
+
+  it("stops git together with its helpers, which hold its output", async () => {
+    // A server that takes the connection and never answers.
+    const server = createServer(() => undefined);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const controller = new AbortController();
+    try {
+      const connected = once(server, "connection") as Promise<[Socket]>;
+      const listing = git(
+        ["ls-remote", "--", `${url}/acme/site.git`],
+        { ...gitEnv(TOKEN, url), GIT_ALLOW_PROTOCOL: "http" },
+        controller.signal,
+      );
+      // git-remote-http, a child of git, holds the connection.
+      const [socket] = await connected;
+      const hungUp = once(socket, "close");
+      controller.abort();
+      await expect(listing).rejects.toThrow("Stopped");
+      await hungUp;
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 10_000);
 
   it("reports a clone that fails for its file, and leaves nothing in the copy", async () => {
     const outline = outlineOf(["acme/tools"]);

@@ -212,10 +212,12 @@ pointers only.
 A repository counts as changed when one of its refs does: a push, a new
 branch or tag, new commits in a pull request. GitHub's merge refs of pull
 requests (`refs/pull/<n>/merge`), which GitHub computes again now and then,
-do not count. A changed repository is cloned whole (a mirror clone under
-`/data/outline/<source id>/git`, removed after the run) and bundled into
-the copy: the data volume needs room for about twice the largest
-repository.
+do not count and are not backed up. A changed repository is cloned whole (a
+mirror clone under `/data/outline/<source id>/git`, removed after the run)
+and bundled into the copy: a run needs free room on the data volume for
+about twice the largest repository (its clone plus its bundle). A
+repository whose size GitHub does not say, and a wiki, is downloaded in a
+part of its own ([below](#how-large-sources-fit)).
 
 A repository that cannot be listed (deleted, renamed, or out of the
 token's reach) is named in the run's log, the run ends with a warning, and
@@ -223,9 +225,11 @@ the snapshot keeps its last bundle. When none can be listed (a wrong or
 expired token), the run fails and saves nothing. A repository without
 commits has nothing to back up: its runs end with a warning until it has
 one. A wiki without pages counts as no wiki, and so does a wiki the token
-cannot read: GitHub answers both alike. Whether a fine-grained token reads
-the wiki of a private repository is not verified; **Test** shows how many
-wikis it found.
+cannot read: GitHub answers both alike. A wiki that the last snapshot holds
+and that answers so now (deleted, or out of the token's reach) is kept: the
+run ends with a warning, and the snapshot keeps its last bundle. Whether a
+fine-grained token reads the wiki of a private repository is not verified;
+**Test** shows how many wikis it found.
 
 ## How large sources fit
 

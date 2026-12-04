@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { GithubConfig, SourceTest } from "@backup/shared/api/sources";
 import { config } from "../config";
@@ -19,11 +19,11 @@ import { sourceSecret, type SourceRow } from "./service";
  * GitHub repositories and their wikis, through git. Each repository becomes
  * one file in the copy, `<owner>/<name>.bundle` (and `<owner>/<name>.wiki.bundle`
  * for a wiki with pages): a git bundle of every ref (branches, tags, pull
- * requests), which `git clone` restores. Listing asks `git ls-remote` for the
- * refs; a repository's version is the hash of its refs, so the backup
- * (outline.ts) clones only the repositories whose refs changed: a mirror
- * clone under the source's state folder, bundled into the copy, then
- * removed.
+ * requests; not their merge refs), which `git clone` restores. Listing asks
+ * `git ls-remote` for the refs; a repository's version is the hash of its
+ * refs, so the backup (outline.ts) clones only the repositories whose refs
+ * changed: a mirror clone under the source's state folder, bundled into the
+ * copy, then removed.
  *
  * The token reaches git only in its environment, as an HTTP header for
  * github.com (GIT_CONFIG_*), never in its arguments or in a URL; git gets no
@@ -67,11 +67,27 @@ export function gitEnv(token: string, base: string = GITHUB_URL): Record<string,
 
 type GitResult = { code: number | null; stdout: string; stderr: string };
 
-/** Runs git with `env` only; rejects when `signal` stops it. */
+/**
+ * Runs git with `env` only; rejects when `signal` stops it. git runs in a
+ * process group of its own, which a stop ends as a whole: its helpers (such
+ * as git-remote-https) would otherwise keep the output open.
+ */
 export function git(args: string[], env: Record<string, string>, signal?: AbortSignal): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const child = spawn(config().GIT_BINARY, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(config().GIT_BINARY, args, {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    const stop = () => {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // The group is gone already.
+      }
+    };
     const chunks: Buffer[] = [];
     let size = 0;
     let stderr = "";
@@ -80,7 +96,7 @@ export function git(args: string[], env: Record<string, string>, signal?: AbortS
       size += chunk.length;
       if (size > MAX_OUTPUT) {
         failure ??= new Error("git answered with more than expected");
-        child.kill("SIGTERM");
+        stop();
         return;
       }
       chunks.push(chunk);
@@ -89,10 +105,9 @@ export function git(args: string[], env: Record<string, string>, signal?: AbortS
     child.stderr.on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-20_000);
     });
-    const abort = () => child.kill("SIGTERM");
-    signal?.addEventListener("abort", abort, { once: true });
+    signal?.addEventListener("abort", stop, { once: true });
     child.once("error", (error) => {
-      signal?.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", stop);
       reject(
         new Error(
           (error as NodeJS.ErrnoException).code === "ENOENT"
@@ -102,7 +117,7 @@ export function git(args: string[], env: Record<string, string>, signal?: AbortS
       );
     });
     child.once("close", (code) => {
-      signal?.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", stop);
       if (signal?.aborted) reject(new Error("Stopped"));
       else if (failure) reject(failure);
       else resolve({ code, stdout: Buffer.concat(chunks).toString("utf8"), stderr });
@@ -135,10 +150,14 @@ async function listRefs(url: string, env: Record<string, string>, signal: AbortS
   return { state: "failed", message: gitMessage(result.stderr, `git exited with ${result.code}`) };
 }
 
+/** GitHub's merge refs of pull requests, as a pattern of git's `--exclude`. */
+const MERGE_REFS = "refs/pull/*/merge";
+
 /**
  * The version of a repository: the hash of its refs. GitHub's merge refs of
- * pull requests (`refs/pull/<n>/merge`) are left out: GitHub computes them
- * again now and then, without a change of the repository.
+ * pull requests (`refs/pull/<n>/merge`) are left out, here and in the
+ * bundle: GitHub computes them again now and then, without a change of the
+ * repository.
  */
 export function refsVersion(lines: string[]): string {
   const refs = lines
@@ -198,6 +217,12 @@ async function inParallel<T, R>(items: T[], limit: number, work: (item: T) => Pr
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
 }
+
+const isFile = (file: string) =>
+  lstat(file).then(
+    (stats) => stats.isFile(),
+    () => false,
+  );
 
 const bundlePath = (repository: string) => `${repository}.bundle`;
 const wikiPath = (repository: string) => `${repository}.wiki.bundle`;
@@ -292,7 +317,8 @@ export async function testGithub(
 /**
  * The source for the backup: lists the refs of each repository and its wiki,
  * and bundles the repositories it is given. A repository that cannot be
- * listed keeps its last bundle; when none can be listed, the run fails.
+ * listed keeps its last bundle, and so does a wiki that went missing; when
+ * none can be listed, the run fails.
  */
 export function githubOutline(
   source: SourceRow,
@@ -302,11 +328,14 @@ export function githubOutline(
   const endpoints = options.endpoints ?? GITHUB;
   const token = sourceSecret(source, "token");
   const env = gitEnv(token, endpoints.git);
+  /** The copy: every file of the last snapshot is there (empty). */
+  const copy = stagingDir(source.id);
   /** The remote of each listed bundle. */
   const remotes = new Map<string, string>();
   return {
-    // Repositories whose size GitHub does not say, and wikis.
-    unknownSize: 50_000_000,
+    // A repository whose size GitHub does not say, and a wiki, may be of any size:
+    // each is a part of its own (planParts).
+    unknownSize: Number.MAX_SAFE_INTEGER,
     async list() {
       await options.log(`Listing ${plural(repositories.length, "repository", "repositories")}`);
       const checked = await inParallel(repositories, PARALLEL, (repository) =>
@@ -348,6 +377,13 @@ export function githubOutline(
             modTime: null,
           });
           remotes.set(wikiPath(repository), remoteUrl(endpoints.git, repository, true));
+        } else if (wiki?.state === "missing" && (await isFile(path.join(copy, wikiPath(repository))))) {
+          // The last snapshot holds the wiki (the copy has its empty file): deleted, or out of
+          // the token's reach.
+          kept.add(wikiPath(repository));
+          warnings.push(
+            `${repository}: the wiki is gone or can no longer be read; the snapshot keeps its last backup`,
+          );
         }
       }
       if (checked.every((item) => item.refs.state !== "refs")) {
@@ -389,8 +425,9 @@ export function githubOutline(
             continue;
           }
           await mkdir(path.dirname(target), { recursive: true });
+          // Every ref but GitHub's merge refs of pull requests, as in the version (refsVersion).
           const bundled = await git(
-            ["-C", clone, "bundle", "create", temporary, "--all"],
+            ["-C", clone, "bundle", "create", temporary, `--exclude=${MERGE_REFS}`, "--all"],
             env,
             options.signal,
           );
