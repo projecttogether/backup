@@ -183,8 +183,9 @@ example), the run downloads them in parts and saves a snapshot after each
 is saved, the run forgets them. A run that stops in between goes on from
 the last part next time.
 
-restic reports every file it reads. Should it read a file the copy holds
-without content, the run removes that snapshot and fails, and the next run
+restic reports every file it reads. A snapshot becomes the source's only
+after that check. Should restic read a file the copy holds without
+content, the run discards that snapshot and fails, and the next run
 downloads everything again: a snapshot never holds an empty file in place
 of a real one. The same happens when the last snapshot is gone from the
 repository or the target changed.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -161,6 +161,61 @@ describe("backups through an outline, with the real restic", () => {
     expect(await contentOf(third.snapshotId, "a.txt")).toBe("version 2");
   });
 
+  it("keeps the last snapshot's files in the manifest when a run stops before saving a part", async () => {
+    const files: Record<string, { content: string; time: string }> = {
+      "a.txt": { content: "version 1", time: "2026-11-01T10:00:00.123Z" },
+    };
+    const fake = fakeSource(files);
+    await run(fake.source);
+    // a.txt is deleted; the run stops right before it saves its first part.
+    delete files["a.txt"];
+    files["1.txt"] = { content: "0123456789", time: "2026-11-02T10:00:00Z" };
+    files["2.txt"] = { content: "abcdefghij", time: "2026-11-02T10:00:00Z" };
+    const stop = new AbortController();
+    await expect(
+      backupOutline({
+        sourceId,
+        repository,
+        source: fake.source,
+        signal: stop.signal,
+        log: async (line) => {
+          if (line === "Saving part 1 of 2") stop.abort();
+        },
+        partBytes: 10,
+      }),
+    ).rejects.toThrow();
+    // a.txt comes back with other content of its size, within the same second.
+    files["a.txt"] = { content: "version 2", time: "2026-11-01T10:00:00.456Z" };
+    const third = await run(fake.source);
+    expect(await contentOf(third.snapshotId, "a.txt")).toBe("version 2");
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "leaves a file restic cannot read out of the manifest, and downloads it again",
+    async () => {
+      const fake = fakeSource({
+        "a.txt": { content: "a", time: "2026-11-01T10:00:00Z" },
+        "b.txt": { content: "b", time: "2026-11-01T10:00:00Z" },
+      });
+      const fetch = fake.source.fetch.bind(fake.source);
+      let calls = 0;
+      fake.source.fetch = async (items, root) => {
+        const failures = await fetch(items, root);
+        // Written, but not readable: restic reports it on stderr.
+        if ((calls += 1) === 1) await chmod(path.join(root, "b.txt"), 0o200);
+        return failures;
+      };
+      const first = await run(fake.source);
+      expect(first.warnings).toContain("Some files of the local copy could not be read");
+      expect(first.errors.join(" ")).toMatch(/b\.txt: .*permission denied/);
+      await expect(contentOf(first.snapshotId, "b.txt")).rejects.toThrow();
+
+      const second = await run(fake.source);
+      expect(fake.fetched.at(-1)).toEqual(["b.txt"]);
+      expect(await contentOf(second.snapshotId, "b.txt")).toBe("b");
+    },
+  );
+
   it("downloads a large source in parts, with snapshots in between that it forgets", async () => {
     const fake = fakeSource({
       "1.txt": { content: "0123456789", time: "2026-11-01T10:00:00Z" },
@@ -201,7 +256,7 @@ describe("backups through an outline, with the real restic", () => {
     // A snapshot of the copy without a.txt, posing as the copy's parent below.
     await mkdir(stagingDir(sourceId), { recursive: true });
     const empty = await backupOutlineDirectory(repository, {
-      tag: partialTag(sourceId),
+      tag: sourceTag(sourceId),
       directory: stagingDir(sourceId),
       parent: null,
       onRead: () => undefined,
@@ -218,12 +273,14 @@ describe("backups through an outline, with the real restic", () => {
     await expect(run(fake.source)).rejects.toThrow(
       /restic read 1 file\(s\) of the local copy that hold no content/,
     );
-    expect(await listSnapshots(repository, sourceTag(sourceId))).toHaveLength(1);
+    expect(await listSnapshots(repository, sourceTag(sourceId))).toHaveLength(2);
 
-    // The next run starts again and downloads everything.
+    // The next run starts again and downloads everything; no snapshot of the failed run is left.
     const third = await run(fake.source);
     expect(fake.fetched.at(-1)).toEqual(["a.txt"]);
     expect(await contentOf(third.snapshotId, "a.txt")).toBe("precious");
+    expect(await listSnapshots(repository, partialTag(sourceId))).toEqual([]);
+    expect(await listSnapshots(repository, sourceTag(sourceId))).toHaveLength(3);
   });
 
   it("takes over a full copy from before outlines without downloading it again", async () => {

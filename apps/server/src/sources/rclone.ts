@@ -231,13 +231,14 @@ export async function copyListed(
     signal: AbortSignal;
   },
 ): Promise<{ errors: RcloneError[]; duplicates: string[] }> {
-  await writeFile(options.listFile, options.paths.map((item) => `${item}\n`).join(""));
+  // Separated by NUL, which no path holds: a name may hold a line break.
+  await writeFile(options.listFile, options.paths.map((item) => `${item}\0`).join(""));
   const result = await rclone(
     [
       "copy",
       remote.path,
       options.destination,
-      "--files-from-raw",
+      "--files-from0",
       options.listFile,
       "--no-check-dest",
       "--stats",

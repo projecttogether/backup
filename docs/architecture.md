@@ -143,29 +143,36 @@ outline does the rest:
    the same second) gets one second more, or restic would keep that
    version. Without a parent (a new outline), every file holds its content
    and `--force` reads them all: restic would otherwise pick a parent of its
-   own. Each part but the last gets the tag `partial:<source id>`; the last
-   the source's tag. Then the run forgets the partial snapshots.
+   own. Every snapshot gets the tag `partial:<source id>` first.
 4. **Check:** restic reports each file it read (`verbose_status` new or
    modified). A file read that the run did not download holds no content:
    the run forgets the snapshot, starts a new outline (the next run
-   downloads everything) and fails. Files restic could not read (exit code 3) leave the manifest: the snapshot does not hold them.
+   downloads everything) and fails. Files restic could not read (its JSON
+   errors on stderr, exit code 3) leave the manifest: the snapshot does not
+   hold them. Only then does the last part's snapshot become the source's
+   (`restic tag`, which saves it under a new ID), and the run forgets the
+   partial ones; a snapshot a restart or a failed check left behind is
+   forgotten with them by the next run.
 5. **Empty:** the manifest takes the downloaded files with the new parent
    (written under a temporary name, then renamed), and they are emptied:
    truncated to 0, then to their size, and their time set again.
 
-An entry enters the manifest only once a snapshot holds its file; dropping
-one is always safe. A manifest that cannot be read, another target or data
+An entry enters the manifest only once a snapshot holds its file, and the
+manifest keeps every file of the parent until a checked snapshot replaces
+it: the download of a file the parent holds with the same size and time
+needs that entry for its extra second. A manifest that cannot be read, another target or data
 folder, or a parent no longer in the repository start a new outline (the
 copy is emptied and everything downloaded). A copy from before outlines (no
-manifest) is taken over: files whose size and time match the listing are
-backed up as they are, not downloaded again.
+manifest) is taken over: files whose size and time (to the millisecond,
+rclone's own test) match the listing are backed up as they are, not
+downloaded again.
 
 - **Google Drive:** rclone with a remote defined in its environment
   (`RCLONE_CONFIG_GDRIVE_*`: service account key, `impersonate`, scope
   `drive.readonly`, shared drive or root folder, export formats). `rclone
 lsjson -R` per shared drive or folder lists it (Google Docs have no size
   before their export; their time tells their changes); `rclone copy
---files-from-raw --no-check-dest` downloads a part (`sources/rclone.ts`).
+--files-from0 --no-check-dest` downloads a part (`sources/rclone.ts`).
   Errors about single files become warnings; any other error fails the run
   before restic runs.
 - **S3 bucket:** `sources/s3-bucket.ts`, rclone with a remote defined in

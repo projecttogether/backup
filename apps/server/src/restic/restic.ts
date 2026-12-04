@@ -113,6 +113,8 @@ type RunOptions = {
   signal?: AbortSignal;
   /** Called for each stdout line (JSON messages with --json). */
   onLine?: (line: string) => void;
+  /** Called for each stderr line (restic's JSON errors with --json). */
+  onErrorLine?: (line: string) => void;
   /** Keep stdout (default: true; false for large outputs read through onLine). */
   collect?: boolean;
   env?: Record<string, string>;
@@ -143,6 +145,7 @@ function collectOutput(child: ChildProcessWithoutNullStreams, options: RunOption
   let stdout = "";
   let stderr = "";
   let partial = "";
+  let partialError = "";
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -157,11 +160,18 @@ function collectOutput(child: ChildProcessWithoutNullStreams, options: RunOption
   child.stderr.on("data", (chunk: string) => {
     // Keep the end: the reason of a failure is in the last lines.
     stderr = (stderr + chunk).slice(-20_000);
+    if (options.onErrorLine) {
+      partialError += chunk;
+      const lines = partialError.split("\n");
+      partialError = lines.pop() ?? "";
+      for (const line of lines) if (line.trim()) options.onErrorLine(line);
+    }
   });
   const done = new Promise<RunResult>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code) => {
       if (options.onLine && partial.trim()) options.onLine(partial);
+      if (options.onErrorLine && partialError.trim()) options.onErrorLine(partialError);
       resolve({ code, stdout, stderr });
     });
   });
@@ -353,9 +363,39 @@ export async function backupOutlineDirectory(
       ...(options.parent ? ["--parent", options.parent] : ["--force"]),
       options.directory,
     ],
-    { signal: options.signal, onLine: reader.onLine, collect: false },
+    { signal: options.signal, onLine: reader.onLine, onErrorLine: reader.onLine, collect: false },
   );
   return reader.result(result.code, result.stderr);
+}
+
+/**
+ * Moves a snapshot from one tag to another. restic saves it anew under
+ * another ID, which comes back.
+ */
+export async function publishSnapshot(
+  repository: Repository,
+  id: string,
+  from: string,
+  to: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const result = await runOrThrow(
+    repository,
+    ["tag", "--json", "--retry-lock", "30m", "--add", to, "--remove", from, id],
+    "The snapshot could not be tagged",
+    { signal },
+  );
+  for (const line of result.stdout.split("\n")) {
+    try {
+      const message = JSON.parse(line) as { message_type?: unknown; new_snapshot_id?: unknown };
+      if (message.message_type === "changed" && typeof message.new_snapshot_id === "string") {
+        return message.new_snapshot_id;
+      }
+    } catch {
+      // Not a JSON line.
+    }
+  }
+  throw new ResticError("The snapshot could not be tagged: restic reported no new snapshot", result.code);
 }
 
 /** Backs up the output of a command (this app's pg_dump), as one file; no snapshot when the command fails. */

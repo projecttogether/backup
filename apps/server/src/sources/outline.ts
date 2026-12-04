@@ -22,6 +22,7 @@ import {
   forgetSnapshots,
   listSnapshots,
   partialTag,
+  publishSnapshot,
   sourceTag,
   type BackupResult,
   type Repository,
@@ -359,8 +360,10 @@ async function openManifest(
   if (reason) {
     await log(`${reason}: downloading everything again`);
     await emptyCopy(root);
-    await writeManifest(sourceId, fresh());
-    return { manifest: fresh(), adopt: false };
+    // Parts of an earlier run may still be there: the run forgets them.
+    const manifest = { ...fresh(), partials: true };
+    await writeManifest(sourceId, manifest);
+    return { manifest, adopt: false };
   }
   return { manifest: found as Manifest, adopt: false };
 }
@@ -406,9 +409,9 @@ export async function backupOutline(options: {
   const root = stagingDir(sourceId);
   await mkdir(root, { recursive: true });
   const { manifest, adopt } = await openManifest(sourceId, root, repository, log, signal);
-  const { entries } = manifest;
-  /** The files of the parent snapshot, with their size and time. */
-  let parentFiles = new Map(entries);
+  // The manifest keeps every file of the parent snapshot until a checked snapshot replaces it;
+  // `entries` are those the copy still holds as they are there (empty, with their size and time).
+  const entries = new Map(manifest.entries);
 
   const listing = await options.source.list();
   signal.throwIfAborted();
@@ -496,7 +499,8 @@ export async function backupOutline(options: {
       item.content === undefined &&
       (item.size !== null || item.modTime !== null) &&
       (item.size === null || item.size === file.size) &&
-      (item.modTime === null || Math.abs(item.modTime.getTime() - file.mtimeMs) < 1000)
+      // Within a millisecond: rclone's own test for whether that copy was current.
+      (item.modTime === null || Math.abs(item.modTime.getTime() - file.mtimeMs) < 1)
     ) {
       const mtime = wholeSeconds(item.modTime?.getTime() ?? file.mtimeMs);
       await utimes(path.join(root, item.path), mtime, mtime);
@@ -559,7 +563,7 @@ export async function backupOutline(options: {
       if (found) {
         let mtime = wholeSeconds(item.modTime?.getTime() ?? found.mtimeMs);
         // Changed within the same second, with the same size: restic would keep the parent's version.
-        const before = parentFiles.get(item.path);
+        const before = manifest.entries.get(item.path);
         if (before && before.size === found.size && before.mtime === mtime) mtime += 1;
         await utimes(file, mtime, mtime);
         pending.set(item.path, { version: item.version, size: found.size, mtime });
@@ -577,16 +581,16 @@ export async function backupOutline(options: {
       }
     }
 
-    if (!isLast) {
+    // Each snapshot is saved as a part first, and becomes the source's only once checked: one
+    // that a restart or a failed check leaves behind is forgotten with the parts.
+    if (!manifest.partials) {
       manifest.partials = true;
       await writeManifest(sourceId, manifest);
-      await log(`Saving part ${index + 1} of ${parts.length}`);
-    } else {
-      await log("Saving the snapshot");
     }
+    await log(isLast ? "Saving the snapshot" : `Saving part ${index + 1} of ${parts.length}`);
     const read: string[] = [];
     const result = await backupOutlineDirectory(repository, {
-      tag: isLast ? sourceTag(sourceId) : partialTag(sourceId),
+      tag: partialTag(sourceId),
       directory: root,
       parent: manifest.parent,
       signal,
@@ -598,31 +602,44 @@ export async function backupOutline(options: {
     if (read.length > 0) {
       // restic read files that hold no content: the snapshot would hold zeros for them. The
       // outline no longer matches the parent, so it starts again: the next run downloads everything.
-      await forgetSnapshots(repository, [result.snapshotId], signal).catch(() => undefined);
       await emptyCopy(root);
       await writeManifest(sourceId, { ...manifest, parent: null, entries: new Map() });
+      // Should this fail, the next run forgets it with the parts.
+      await forgetSnapshots(repository, [result.snapshotId], signal).catch(() => undefined);
       throw new Error(
-        `restic read ${read.length} file(s) of the local copy that hold no content, so the snapshot was removed; the next backup downloads everything again`,
+        `restic read ${read.length} file(s) of the local copy that hold no content, so the snapshot was discarded; the next backup downloads everything again`,
       );
     }
     for (const [item, entry] of pending) entries.set(item, entry);
-    // Files restic could not read are not in the snapshot.
+    // Files and folders restic could not read are not in the snapshot.
     for (const file of result.unreadable) {
       if (!file.startsWith(`${root}/`)) continue;
       const item = file.slice(root.length + 1);
-      entries.delete(item);
-      pending.delete(item);
-      await rm(file, { force: true });
+      for (const known of [...entries.keys(), ...pending.keys()]) {
+        if (known !== item && !known.startsWith(`${item}/`)) continue;
+        entries.delete(known);
+        pending.delete(known);
+        await rm(path.join(root, known), { force: true });
+      }
     }
-    manifest.parent = result.snapshotId;
-    parentFiles = new Map(entries);
+    const snapshotId = isLast
+      ? await publishSnapshot(
+          repository,
+          result.snapshotId,
+          partialTag(sourceId),
+          sourceTag(sourceId),
+          signal,
+        )
+      : result.snapshotId;
+    manifest.parent = snapshotId;
+    manifest.entries = new Map(entries);
     await writeManifest(sourceId, manifest);
     errors.push(...result.errors.slice(0, 50));
     if (result.incomplete) warnings.push("Some files of the local copy could not be read");
     totals.bytesAdded += result.stats.bytesAdded ?? 0;
     totals.filesNew += result.stats.filesNew ?? 0;
     totals.filesChanged += result.stats.filesChanged ?? 0;
-    last = result;
+    last = { ...result, snapshotId };
 
     let sparse = true;
     for (const [item, entry] of pending) {
