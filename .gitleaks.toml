@@ -14,4 +14,6 @@ regexes = [
   '''^Y2ktb25seS1ub3QtYS1zZWNyZXQta2V5LTAwMDAwMDA=$''',
   # A Personio client secret in a test (sources.int.test.ts).
   '''^papi-secret-1234$''',
+  # The IDs of the sources in the web app's tests (apps/web/src/test-fixtures.ts).
+  '''^0b5a3e5e-3c1f-4d8e-9f3a-0000000000[0-9a-f]{2}$''',
 ]
