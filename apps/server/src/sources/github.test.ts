@@ -211,6 +211,8 @@ describe("the GitHub source", () => {
     ]);
     expect(listing.keep!("acme/gone.bundle")).toBe(true);
     expect(listing.keep!("acme/gone.wiki.bundle")).toBe(true);
+    // The last snapshot may write the name in another case (an organization's listing writes it as GitHub does).
+    expect(listing.keep!("Acme/Gone.bundle")).toBe(true);
     expect(listing.keep!("acme/site.bundle")).toBe(false);
 
     await expect(outlineOf(["acme/gone", "acme/lost"]).list(new Map())).rejects.toThrow(

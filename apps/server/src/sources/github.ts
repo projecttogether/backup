@@ -476,13 +476,17 @@ export function githubOutline(
       const items: OutlineItem[] = [];
       const errors: string[] = [];
       const warnings: string[] = [];
-      /** Bundles whose state is unknown: they stay as they are. */
+      /**
+       * Bundles whose state is unknown: they stay as they are, whatever the case of their name (the last
+       * snapshot may write it as it was typed, an organization's listing as GitHub writes it).
+       */
       const kept = new Set<string>();
+      const keep = (file: string) => kept.add(file.toLowerCase());
       remotes.clear();
       for (const { repository, refs, wiki, bytes } of checked) {
         if (refs.state !== "refs") {
-          kept.add(bundlePath(repository));
-          kept.add(wikiPath(repository));
+          keep(bundlePath(repository));
+          keep(wikiPath(repository));
           errors.push(`${repository}: ${refusal(refs)}`);
           continue;
         }
@@ -498,7 +502,7 @@ export function githubOutline(
           remotes.set(bundlePath(repository), remoteUrl(endpoints.git, repository, false));
         }
         if (wiki?.state === "failed") {
-          kept.add(wikiPath(repository));
+          keep(wikiPath(repository));
           errors.push(`${repository} wiki: ${wiki.message}`);
         } else if (wiki?.state === "refs" && wiki.lines.length > 0) {
           items.push({
@@ -511,7 +515,7 @@ export function githubOutline(
         } else if (wiki?.state === "missing" && (await isFile(path.join(copy, wikiPath(repository))))) {
           // The last snapshot holds the wiki (the copy has its empty file): deleted, or out of
           // the token's reach.
-          kept.add(wikiPath(repository));
+          keep(wikiPath(repository));
           warnings.push(
             `${repository}: the wiki is gone or can no longer be read; the snapshot keeps its last backup`,
           );
@@ -519,8 +523,8 @@ export function githubOutline(
       }
       if (config.organization !== null) {
         for (const repository of await unlisted(copy, config.organization, selection)) {
-          kept.add(bundlePath(repository));
-          kept.add(wikiPath(repository));
+          keep(bundlePath(repository));
+          keep(wikiPath(repository));
           warnings.push(
             `${repository}: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup`,
           );
@@ -536,7 +540,7 @@ export function githubOutline(
           `${plural(errors.length, "repository or wiki", "repositories or wikis")} could not be listed; the snapshot keeps their last backup, if any`,
         );
       }
-      return { items, errors, warnings, keep: (file) => kept.has(file) };
+      return { items, errors, warnings, keep: (file) => kept.has(file.toLowerCase()) };
     },
     async fetch(batch, root) {
       const failures: FetchFailure[] = [];
