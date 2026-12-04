@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { GITHUB_REPOSITORY, type GithubConfig, type SourceTest } from "@backup/shared/api/sources";
 import { config } from "../config";
@@ -313,11 +313,16 @@ async function inParallel<T, R>(items: T[], limit: number, work: (item: T) => Pr
   return results;
 }
 
-const isFile = (file: string) =>
-  lstat(file).then(
-    (stats) => stats.isFile(),
-    () => false,
-  );
+/** Whether the copy holds this file (owner/name), whatever the case of its name. */
+async function inCopy(copy: string, file: string): Promise<boolean> {
+  const [owner, name] = file.toLowerCase().split("/");
+  for (const folder of await readdir(copy, { withFileTypes: true }).catch(() => [])) {
+    if (!folder.isDirectory() || folder.name.toLowerCase() !== owner) continue;
+    const entries = await readdir(path.join(copy, folder.name), { withFileTypes: true }).catch(() => []);
+    if (entries.some((entry) => entry.isFile() && entry.name.toLowerCase() === name)) return true;
+  }
+  return false;
+}
 
 const bundlePath = (repository: string) => `${repository}.bundle`;
 const wikiPath = (repository: string) => `${repository}.wiki.bundle`;
@@ -512,7 +517,7 @@ export function githubOutline(
             modTime: null,
           });
           remotes.set(wikiPath(repository), remoteUrl(endpoints.git, repository, true));
-        } else if (wiki?.state === "missing" && (await isFile(path.join(copy, wikiPath(repository))))) {
+        } else if (wiki?.state === "missing" && (await inCopy(copy, wikiPath(repository)))) {
           // The last snapshot holds the wiki (the copy has its empty file): deleted, or out of
           // the token's reach.
           keep(wikiPath(repository));

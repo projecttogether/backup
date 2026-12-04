@@ -261,6 +261,17 @@ describe("the GitHub source", () => {
       expect(listing.warnings).toEqual([
         "acme/tools: the wiki is gone or can no longer be read; the snapshot keeps its last backup",
       ]);
+
+      // The last snapshot may write the name in another case (an organization's listing writes it as GitHub does).
+      await rm(stagingDir(SOURCE_ID), { recursive: true, force: true });
+      const typed = path.join(stagingDir(SOURCE_ID), "Acme/Tools.wiki.bundle");
+      await mkdir(path.dirname(typed), { recursive: true });
+      await writeFile(typed, "");
+      const other = await outlineOf(["acme/tools"]).list(new Map());
+      expect(other.keep!("Acme/Tools.wiki.bundle")).toBe(true);
+      expect(other.warnings).toEqual([
+        "acme/tools: the wiki is gone or can no longer be read; the snapshot keeps its last backup",
+      ]);
     } finally {
       await rm(stagingDir(SOURCE_ID), { recursive: true, force: true });
     }
