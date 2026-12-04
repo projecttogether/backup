@@ -146,7 +146,9 @@ export function toSourceInput(kind: SourceKind, values: SourceFormValues): Sourc
         scope:
           values.scopeType === "shared_drive"
             ? { type: "shared_drive", driveId: values.driveId }
-            : { type: "folders", folders: values.folders.map(({ id, label }) => ({ id, label })) },
+            : values.scopeType === "all_shared_drives"
+              ? { type: "all_shared_drives" }
+              : { type: "folders", folders: values.folders.map(({ id, label }) => ({ id, label })) },
       },
       secrets: key ? { serviceAccountKey: key } : {},
     };

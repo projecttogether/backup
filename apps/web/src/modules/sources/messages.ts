@@ -96,10 +96,13 @@ export const messages = defineMessages({
     driveTitle: "Google Drive",
     subject: "Workspace user to act as",
     subjectHint:
-      "The service account reads as this user. The user must be a member of the shared drive, or have the folders shared with them.",
+      "The service account reads as this user. The user must be a member of the shared drives, or have the folders shared with them.",
     scope: "What to back up",
     scopeSharedDrive: "A shared drive",
     scopeFolders: "Folders",
+    scopeAllSharedDrives: "All shared drives",
+    allSharedDrivesHint:
+      "Every shared drive the user is a member of, each in a folder named after the drive. Shared drives the user joins later are backed up too.",
     driveId: "Shared drive ID",
     driveIdHint: "The last part of the address while the drive is open: drive.google.com/drive/folders/<ID>.",
     folderId: "Folder ID",

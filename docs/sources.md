@@ -68,7 +68,8 @@ source.
 
 For Google Workspace. A service account acts, with domain-wide delegation,
 as a Workspace user with read-only access to Drive, and lists a shared
-drive or a set of folders. Each run downloads only what is new or changed
+drive, a set of folders, or all shared drives the user is a member of. Each
+run downloads only what is new or changed
 ([below](#how-large-sources-fit)). Google Docs, Sheets, Slides and Drawings
 are saved as `.docx`, `.xlsx`, `.pptx` and `.svg`.
 
@@ -82,12 +83,23 @@ are saved as `.docx`, `.xlsx`, `.pptx` and `.svg`.
    `https://www.googleapis.com/auth/drive.readonly`.
 3. **The user to act as:** a Workspace user that sees what to back up, for
    example a dedicated `backup@example.org`, a member (Viewer is enough) of
-   the shared drive, or with the folders shared with it.
+   the shared drives, or with the folders shared with it.
 4. In Backup, add a source of the kind **Google Drive**: the user's
-   address, either the shared drive's ID or the folders' IDs (the last part
-   of their address, `drive.google.com/drive/folders/<id>`) with a name for
-   each, and the JSON key.
+   address, what to back up (the shared drive's ID; the folders' IDs, the
+   last part of their address, `drive.google.com/drive/folders/<id>`, with
+   a name for each; or all shared drives), and the JSON key.
 5. **Test** checks access and counts the files.
+
+**All shared drives** backs up every shared drive the user is a member of,
+each in a folder named after the drive (`Finance`, and `Finance 2` for a
+second drive of that name). Each run lists the drives again: a drive the
+user joins is backed up from the next run on, and a drive the user leaves
+(or that is deleted) is no longer in new snapshots; older snapshots keep it
+until the retention forgets them. A renamed drive is downloaded again under
+its new name. When the user is a member of no shared drive, the run fails,
+so a wrong user never saves an empty snapshot. A Workspace admin is not a
+member of every drive: add the backup user to each shared drive to back up
+(Viewer is enough).
 
 Files that cannot be downloaded (for example a Google document larger than
 Google's export limit) are listed in the run's log, and the run ends with a
@@ -224,7 +236,8 @@ it into a new file with `umask 077` and `set -C`);
 ```
 
 **Google Drive**: a shared drive (`"scope": {"type": "folders", "folders":
-[{"id": "<folder id>", "label": "Finance"}]}` for folders), and the service
+[{"id": "<folder id>", "label": "Finance"}]}` for folders,
+`"scope": {"type": "all_shared_drives"}` for all shared drives), and the service
 account's JSON key as a string. With `jq`:
 `jq -n --rawfile key service-account.json '{…, secrets: {serviceAccountKey: $key}}'`.
 

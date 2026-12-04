@@ -13,6 +13,9 @@ describe("the outline", () => {
   it("makes folder names safe", () => {
     expect(folderName("  ../a:b*c?  ")).toBe("a b c");
     expect(folderName("\u0000x")).toBe("x");
+    expect(folderName("a".repeat(150))).toBe("a".repeat(100));
+    expect(Buffer.byteLength(folderName("日本".repeat(60)))).toBeLessThanOrEqual(200);
+    expect(folderName(`${"x".repeat(99)}\u{1F4C4}`)).toBe("x".repeat(99));
   });
 
   it("takes only paths that stay inside the copy", () => {

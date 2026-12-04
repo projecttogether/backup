@@ -12,7 +12,8 @@ S3-compatible storage such as Hetzner Object Storage.
   [backup agent](agent/README.md) in `agent/`, a small program next to each
   app: it streams a `pg_dump` and the app's volumes on request, connects out
   over HTTPS, and opens no port. The app itself needs no change.
-- **Google Drive** (Google Workspace): a shared drive or folders, through a
+- **Google Drive** (Google Workspace): a shared drive, folders, or all
+  shared drives of a user, through a
   service account with domain-wide delegation and read-only access. Google
   Docs, Sheets and Slides are saved as Office files.
 - **Personio:** every person with every attribute the API credential may

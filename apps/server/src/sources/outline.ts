@@ -132,15 +132,18 @@ export async function freeBytes(directory: string): Promise<number | null> {
 
 /** A folder name safe on every file system. */
 export function folderName(label: string): string {
-  return (
-    label
-      // eslint-disable-next-line no-control-regex -- control characters are what this removes
-      .replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ")
-      .replace(/\s+/g, " ")
-      .replace(/^[.\s]+/, "")
-      .slice(0, 100)
-      .trim()
-  );
+  const cleaned = label
+    // eslint-disable-next-line no-control-regex -- control characters are what this removes
+    .replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[.\s]+/, "");
+  // At most 100 characters and 200 bytes: a name in the copy holds 255 bytes, with room for " 2".
+  let name = "";
+  for (const char of cleaned) {
+    if (name.length + char.length > 100 || Buffer.byteLength(name + char) > 200) break;
+    name += char;
+  }
+  return name.trim();
 }
 
 /** A path that stays inside the copy: no empty, `.` or `..` parts, none longer than a file name may be. */
