@@ -575,16 +575,28 @@ export function dumpSnapshot(
   return { stream: child.stdout, done };
 }
 
-/** Applies a source's retention (restic forget), per tag; the newest snapshot always stays. */
+/**
+ * Applies a source's retention, per tag; the newest snapshot always stays.
+ * restic picks the snapshots in a dry run; `beforeForget` learns their IDs
+ * before they are forgotten. Returns the IDs.
+ */
 export async function forgetByPolicy(
   repository: Repository,
-  options: { tag: string; retention: Retention; signal?: AbortSignal },
-) {
+  options: {
+    tag: string;
+    retention: Retention;
+    signal?: AbortSignal;
+    beforeForget?: (ids: string[]) => Promise<void>;
+  },
+): Promise<string[]> {
   const { retention } = options;
-  await runOrThrow(
+  const result = await runOrThrow(
     repository,
     [
       "forget",
+      "--dry-run",
+      "--no-lock",
+      "--json",
       "--tag",
       options.tag,
       "--group-by",
@@ -601,12 +613,15 @@ export async function forgetByPolicy(
       String(retention.monthly),
       "--keep-yearly",
       String(retention.yearly),
-      "--retry-lock",
-      "30m",
     ],
     "Old snapshots could not be removed",
     { signal: options.signal },
   );
+  const groups = JSON.parse(result.stdout.trim() || "[]") as { remove?: { id: string }[] | null }[];
+  const ids = groups.flatMap((group) => (group.remove ?? []).map((snapshot) => snapshot.id));
+  await options.beforeForget?.(ids);
+  await forgetSnapshots(repository, ids, options.signal);
+  return ids;
 }
 
 /** Forgets the given snapshots (a deleted source's); the next prune removes their data. */
@@ -628,20 +643,39 @@ export async function prune(repository: Repository, signal?: AbortSignal) {
   });
 }
 
-/** Checks the repository's structure, and with `readData` (e.g. "5%") reads and verifies that share of the data. */
+/** The pack files that `restic check` reports as listed in the index but missing from the bucket. */
+export function parseMissingPacks(output: string): string[] {
+  return [...new Set([...output.matchAll(/pack ([0-9a-f]{64}): does not exist/g)].map((match) => match[1]!))];
+}
+
+/**
+ * Checks the repository's structure, and with `readData` (e.g. "5%") reads and verifies that share of the data.
+ * `missingPacks`: the pack files the index lists but the bucket does not have.
+ */
 export async function checkRepository(
   repository: Repository,
   options: { readData?: string; signal?: AbortSignal } = {},
-): Promise<{ ok: boolean; message: string | null }> {
+): Promise<{ ok: boolean; message: string | null; missingPacks: string[] }> {
   const args = [
     "check",
     "--retry-lock",
     "2h",
     ...(options.readData ? [`--read-data-subset=${options.readData}`] : []),
   ];
-  const result = await runRestic(repository, args, { signal: options.signal });
-  if (result.code === 0) return { ok: true, message: null };
-  return { ok: false, message: errorLine(result.stderr, `restic check exited with ${result.code}`) };
+  // Collected line by line: restic reports missing packs first, and later errors can push them out of `stderr`.
+  const missingPacks = new Set<string>();
+  const collect = (line: string) => parseMissingPacks(line).forEach((id) => missingPacks.add(id));
+  const result = await runRestic(repository, args, {
+    signal: options.signal,
+    onLine: collect,
+    onErrorLine: collect,
+  });
+  if (result.code === 0) return { ok: true, message: null, missingPacks: [] };
+  return {
+    ok: false,
+    message: errorLine(result.stderr, `restic check exited with ${result.code}`),
+    missingPacks: [...missingPacks],
+  };
 }
 
 /** The repository's size in the bucket (after deduplication and compression) and its snapshot count. */

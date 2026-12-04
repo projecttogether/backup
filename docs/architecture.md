@@ -104,7 +104,10 @@ part.
 - **The upkeep** stays sound: a queued `maintenance` still waits until no
   backup runs, and `queueUpkeep` queues no second one while one is queued
   again. An interrupted `restic prune` leaves the repository consistent; the
-  next one finishes the work.
+  next one finishes the work. Prune waits while the bucket's listing leaves
+  out a snapshot the upkeep knows of (`worker/listed-snapshots.ts`), and
+  pack files the check finds missing are put back from the bucket's earlier
+  versions (`target/objects.ts`); see [deployment](deployment.md#the-daily-upkeep).
 
 `compose.yaml` gives `web` and `worker` a minute to stop
 (`stop_grace_period`), so restic can remove its locks before Docker kills

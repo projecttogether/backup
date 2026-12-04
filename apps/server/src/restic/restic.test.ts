@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorLine, redact, repositoryUrl } from "./restic";
+import { errorLine, parseMissingPacks, redact, repositoryUrl } from "./restic";
 
 describe("restic helpers", () => {
   it("builds the repository address", () => {
@@ -20,5 +20,20 @@ describe("restic helpers", () => {
       "Fatal: wrong password or no key found",
     );
     expect(errorLine("", "fallback")).toBe("fallback");
+  });
+
+  it("finds the pack files restic check reports missing", () => {
+    const a = "c818e50418f451bcb3f5a095c61d0ac420de1c470ca6c496e418517f95339890";
+    const b = "eb32f8ad388485efd951066256ca02900bece9624820db72a3d6b9428fa9d416";
+    const output = [
+      "load indexes",
+      "check all packs",
+      `pack ${a}: does not exist`,
+      `pack ${b}: does not exist`,
+      `pack ${a}: does not exist`,
+      "Fatal: repository contains errors",
+    ].join("\n");
+    expect(parseMissingPacks(output)).toEqual([a, b]);
+    expect(parseMissingPacks("no errors were found")).toEqual([]);
   });
 });

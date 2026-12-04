@@ -11,11 +11,14 @@ import {
   listSnapshots,
   prune,
   repositoryStats,
+  repositoryUrl,
   SELF_TAG,
   sourceTag,
   type Repository,
 } from "../restic/restic";
-import { REPOSITORY_KEY, testTarget, type RepositoryHealth } from "../target/target";
+import { restoreLostPacks } from "../target/objects";
+import { openRepositoryBucket, REPOSITORY_KEY, testTarget, type RepositoryHealth } from "../target/target";
+import { compareListedSnapshots, noteForgotten, recordListedSnapshots } from "./listed-snapshots";
 
 type RunRow = typeof runs.$inferSelect;
 
@@ -41,12 +44,9 @@ export async function forgetDeletedSources(db: DbOrTx, repository: Repository, s
   for (const request of requests.filter((item) => item.repository === repository.url)) {
     signal?.throwIfAborted();
     try {
-      const snapshots = await listSnapshots(repository, request.tag, signal);
-      await forgetSnapshots(
-        repository,
-        snapshots.map((item) => item.id),
-        signal,
-      );
+      const ids = (await listSnapshots(repository, request.tag, signal)).map((item) => item.id);
+      await noteForgotten(db, repository.url, ids);
+      await forgetSnapshots(repository, ids, signal);
       await updateSetting<ForgetRequest[]>(db, FORGET_KEY, (current) =>
         (current ?? []).filter((item) => item.tag !== request.tag || item.repository !== request.repository),
       );
@@ -56,6 +56,17 @@ export async function forgetDeletedSources(db: DbOrTx, repository: Repository, s
     }
   }
   return problems;
+}
+
+/** Prune; its failure as a message. */
+async function pruneOrProblem(repository: Repository, signal: AbortSignal): Promise<string | null> {
+  try {
+    await prune(repository, signal);
+    return null;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return (error as Error).message;
+  }
 }
 
 /** Share of the data read and verified by the weekly check (Sundays); other days check the structure only. */
@@ -68,7 +79,10 @@ function isSunday(now: Date) {
 /**
  * The repository's daily upkeep: each source's retention (and this app's
  * own), prune, an integrity check (on Sundays it also reads a share of the
- * data), the size, and the bucket's protection settings.
+ * data), the size, and the bucket's protection settings. Prune (and the
+ * retention before it) waits while the bucket leaves a known snapshot out
+ * of its listing (`listed-snapshots.ts`); pack files the check finds
+ * missing are put back from the bucket's earlier versions (`restoreLostPacks`).
  */
 export async function runMaintenance(
   db: Db,
@@ -80,31 +94,66 @@ export async function runMaintenance(
   const problems: string[] = [];
   const warnings: string[] = [];
 
-  problems.push(...(await forgetDeletedSources(db, repository, signal)));
-  signal.throwIfAborted();
+  // The bucket as the run started, for putting lost packs back (an admin may move the target meanwhile).
+  const bucket = await openRepositoryBucket(db);
 
-  const all = await db
-    .select({ id: sources.id, name: sources.name, retention: sources.retention })
-    .from(sources);
-  await log(`Applying retention to ${all.length} source(s) and this app's own backups`);
-  for (const source of [...all, { id: null, name: "this app", retention: DEFAULT_RETENTION }]) {
+  /** Lists the snapshots and compares them with the known ones; `problem` when prune must wait. */
+  const compare = async () => {
+    const at = new Date();
     try {
-      await forgetByPolicy(repository, {
-        tag: source.id ? sourceTag(source.id) : SELF_TAG,
-        retention: retentionOf(source.retention),
-        signal,
+      const listed = await listSnapshots(repository, undefined, signal);
+      const { problem, warning } = await compareListedSnapshots(db, {
+        repositoryUrl: repository.url,
+        upkeepRunId: run.id,
+        listed,
       });
+      if (warning && !warnings.includes(warning)) warnings.push(warning);
+      return { problem, listed, at };
     } catch (error) {
-      problems.push(`Retention of ${source.name}: ${(error as Error).message}`);
+      if (signal.aborted) throw error;
+      return { problem: `Prune was skipped: ${(error as Error).message}`, listed: null, at };
     }
-  }
-  signal.throwIfAborted();
+  };
 
-  await log("Removing data no snapshot uses (prune)");
-  try {
-    await prune(repository, signal);
-  } catch (error) {
-    problems.push((error as Error).message);
+  let hold: string | null = null;
+  let pruneProblem: string | null = null;
+  /** Prunes while the listing holds every known snapshot; otherwise `hold` says why not. */
+  const guardedPrune = async () => {
+    pruneProblem = null;
+    const latest = await compare();
+    hold = latest.problem;
+    if (hold || !latest.listed) return;
+    await recordListedSnapshots(db, repository.url, latest.at, latest.listed);
+    await log("Removing data no snapshot uses (prune)");
+    pruneProblem = await pruneOrProblem(repository, signal);
+  };
+
+  await log("Checking that the bucket lists every snapshot");
+  hold = (await compare()).problem;
+  if (!hold) {
+    problems.push(...(await forgetDeletedSources(db, repository, signal)));
+    signal.throwIfAborted();
+
+    const all = await db
+      .select({ id: sources.id, name: sources.name, retention: sources.retention })
+      .from(sources);
+    await log(`Applying retention to ${all.length} source(s) and this app's own backups`);
+    for (const source of [...all, { id: null, name: "this app", retention: DEFAULT_RETENTION }]) {
+      try {
+        await forgetByPolicy(repository, {
+          tag: source.id ? sourceTag(source.id) : SELF_TAG,
+          retention: retentionOf(source.retention),
+          signal,
+          beforeForget: (ids) => noteForgotten(db, repository.url, ids),
+        });
+      } catch (error) {
+        problems.push(`Retention of ${source.name}: ${(error as Error).message}`);
+      }
+    }
+    signal.throwIfAborted();
+
+    // Again, right before prune: a snapshot may have dropped out of the listing meanwhile.
+    await guardedPrune();
   }
   signal.throwIfAborted();
 
@@ -112,9 +161,37 @@ export async function runMaintenance(
   await log(
     readData ? `Checking the repository and reading ${readData} of its data` : "Checking the repository",
   );
-  const check = await checkRepository(repository, { readData: readData ?? undefined, signal });
-  if (!check.ok) problems.push(`Integrity check: ${check.message ?? "failed"}`);
+  let check = await checkRepository(repository, { readData: readData ?? undefined, signal });
   signal.throwIfAborted();
+  if (!check.ok && check.missingPacks.length > 0) {
+    await log(
+      `${check.missingPacks.length} data file(s) are missing: putting them back from the bucket's earlier versions`,
+    );
+    try {
+      if (repositoryUrl(bucket) !== repository.url) throw new Error("The target changed during the upkeep");
+      const { restored, notFound } = await restoreLostPacks(bucket, check.missingPacks, signal);
+      if (notFound.length > 0) {
+        problems.push(`${notFound.length} missing data file(s) have no earlier version in the bucket`);
+      }
+      if (restored.length > 0) {
+        warnings.push(`Put back ${restored.length} lost data file(s) from the bucket's earlier versions`);
+        if (pruneProblem) {
+          await log("Pruning again");
+          await guardedPrune();
+        }
+        await log("Checking the repository again");
+        check = await checkRepository(repository, { readData: readData ?? undefined, signal });
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      problems.push(`Lost data files could not be put back: ${(error as Error).message}`);
+    }
+    signal.throwIfAborted();
+  }
+  // After both prunes: the retry after putting packs back may be held too.
+  if (hold) problems.push(hold);
+  if (pruneProblem) problems.push(pruneProblem);
+  if (!check.ok) problems.push(`Integrity check: ${check.message ?? "failed"}`);
 
   const health: RepositoryHealth = {
     stats: null,

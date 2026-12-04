@@ -9,7 +9,7 @@ import type { BucketProtection } from "@backup/shared/api/target";
  * versions are ever removed (and stop costing money).
  */
 
-type Bucket = {
+export type Bucket = {
   endpoint: string;
   region: string;
   bucket: string;
@@ -17,9 +17,20 @@ type Bucket = {
   secretAccessKey: string;
 };
 
-const tag = (xml: string, name: string) =>
+/** A signing S3 client for the bucket and the bucket's path-style address. */
+export function bucketClient(target: Bucket) {
+  const client = new AwsClient({
+    accessKeyId: target.accessKeyId,
+    secretAccessKey: target.secretAccessKey,
+    service: "s3",
+    region: target.region || "us-east-1",
+  });
+  return { client, base: `${target.endpoint.replace(/\/+$/, "")}/${encodeURIComponent(target.bucket)}` };
+}
+
+export const tag = (xml: string, name: string) =>
   new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]?.trim() ?? null;
-const blocks = (xml: string, name: string) =>
+export const blocks = (xml: string, name: string) =>
   [...xml.matchAll(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, "g"))].map((match) => match[1]!);
 
 export function parseVersioning(xml: string): BucketProtection["versioning"] {
@@ -65,13 +76,7 @@ function errorCode(xml: string): string | null {
 }
 
 export async function readBucketProtection(target: Bucket): Promise<BucketProtection> {
-  const client = new AwsClient({
-    accessKeyId: target.accessKeyId,
-    secretAccessKey: target.secretAccessKey,
-    service: "s3",
-    region: target.region || "us-east-1",
-  });
-  const base = `${target.endpoint.replace(/\/+$/, "")}/${encodeURIComponent(target.bucket)}`;
+  const { client, base } = bucketClient(target);
   const get = async (query: string) => {
     const response = await client.fetch(`${base}?${query}`, { signal: AbortSignal.timeout(20_000) });
     return { status: response.status, body: await response.text() };
