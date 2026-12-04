@@ -62,6 +62,16 @@ describe("Google Drive", () => {
       ["Finance 2026", "0Cccccccccccc"],
     ]);
     expect(remotes[0]!.env).toMatchObject({ RCLONE_CONFIG_GDRIVE_TYPE: "drive" });
+    // When "team" goes, "Team" takes its folder: the drive's ID keeps their files apart.
+    const file = { path: "plan.pdf", size: 3, modTime: "2026-11-02T10:00:00Z" };
+    expect(driveItem("Team", file, "0Aaaaaaaaaaa").version).not.toBe(
+      driveItem("Team", file, "0Bbbbbbbbbbb").version,
+    );
+    expect(driveItem("Team", file, "0Aaaaaaaaaaa").version).toBe("0Aaaaaaaaaaa|3|2026-11-02T10:00:00Z");
+    // Folder names fit in a name of the copy (255 bytes) with room for " 2".
+    const long = sharedDriveRemotes({}, [{ id: "0D", name: "€".repeat(120) }])[0]!.target;
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(200);
+    expect(long).toBe("€".repeat(66));
   });
 
   it("lists each file under its folder in the copy, with a version from its size and time", () => {
@@ -122,7 +132,6 @@ describe("all shared drives", () => {
       JSON.stringify([
         { id: "0Bbbbbbbbbbb", kind: "drive#drive", name: "Board" },
         { id: "0Aaaaaaaaaaa", kind: "drive#drive", name: "Finance" },
-        { kind: "drive#drive", name: "no ID" },
       ]),
     );
     const remotes = await resolveRemotes(source, key, AbortSignal.timeout(10_000));
@@ -138,6 +147,14 @@ describe("all shared drives", () => {
     expect(await listSharedDrives(source, key, AbortSignal.timeout(10_000))).toEqual([]);
     await expect(resolveRemotes(source, key, AbortSignal.timeout(10_000))).rejects.toThrow(
       "The user is a member of no shared drive",
+    );
+    // A drive without an ID: the list is refused, never backed up in part.
+    await writeFile(
+      path.join(directory, "drives.json"),
+      JSON.stringify([{ id: "0A", name: "A" }, { name: "B" }]),
+    );
+    await expect(resolveRemotes(source, key, AbortSignal.timeout(10_000))).rejects.toThrow(
+      "Google Drive sent an unexpected list of shared drives",
     );
     await rm(path.join(directory, "drives.json"));
     await expect(resolveRemotes(source, key, AbortSignal.timeout(10_000))).rejects.toThrow(

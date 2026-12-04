@@ -26,8 +26,11 @@ import { parseServiceAccountKey, sourceSecret, type SourceRow } from "./service"
 /** Google Docs, Sheets, Slides and Drawings as Office files and SVG. */
 const EXPORT_FORMATS = "docx,xlsx,pptx,svg";
 
-/** A part of the source (a shared drive, or a folder) and its folder in the copy ("": the copy itself). */
-type DriveRemote = Remote & { target: string };
+/**
+ * A part of the source (a shared drive, or a folder) and its folder in the
+ * copy ("": the copy itself). All shared drives: `drive` is the drive's ID.
+ */
+type DriveRemote = Remote & { target: string; drive?: string };
 
 /** The remote's settings for the user, without a drive or folder: rclone's environment. */
 function baseEnv(source: Pick<SourceRow, "config">, key: string): Record<string, string> {
@@ -91,6 +94,7 @@ export function sharedDriveRemotes(base: Record<string, string>, drives: SharedD
     env: { ...base, RCLONE_CONFIG_GDRIVE_TEAM_DRIVE: drive.id },
     path: "gdrive:",
     target: names[index]!,
+    drive: drive.id,
   }));
 }
 
@@ -112,13 +116,20 @@ export async function listSharedDrives(
   } catch {
     listed = null;
   }
-  if (!Array.isArray(listed)) throw new Error("Google Drive sent an unexpected list of shared drives");
-  return listed
-    .filter(
+  // A drive without an ID would be left out of the backup: the whole list is refused instead.
+  if (
+    !Array.isArray(listed) ||
+    !listed.every(
       (drive): drive is SharedDrive =>
         typeof drive === "object" && drive !== null && typeof drive.id === "string" && drive.id !== "",
     )
-    .map((drive) => ({ id: drive.id, name: typeof drive.name === "string" ? drive.name : drive.id }));
+  ) {
+    throw new Error("Google Drive sent an unexpected list of shared drives");
+  }
+  return listed.map((drive) => ({
+    id: drive.id,
+    name: typeof drive.name === "string" ? drive.name : drive.id,
+  }));
 }
 
 /**
@@ -211,15 +222,21 @@ export async function testDrive(source: SourceRow): Promise<SourceTest> {
   };
 }
 
-/** The items of a listing of one part of the drive, under its folder in the copy. */
+/**
+ * The items of a listing of one part of the drive, under its folder in the
+ * copy. `drive` (all shared drives) goes into the version: when a drive
+ * takes over the folder of another of its name, none of its files passes
+ * for the other drive's.
+ */
 export function driveItem(
   target: string,
   entry: { path: string; size: number; modTime: string },
+  drive?: string,
 ): OutlineItem {
   return {
     path: target ? `${target}/${entry.path}` : entry.path,
     // Google Docs, Sheets and Slides have no size before their export: their time tells their changes.
-    version: `${entry.size}|${entry.modTime}`,
+    version: `${drive ? `${drive}|` : ""}${entry.size}|${entry.modTime}`,
     size: entry.size >= 0 ? entry.size : null,
     modTime: new Date(entry.modTime),
   };
@@ -258,7 +275,7 @@ export function driveOutline(
           signal: options.signal,
           onEntry: (entry) => {
             if (entry.isDir) directories.push(remote.target ? `${remote.target}/${entry.path}` : entry.path);
-            else items.push(driveItem(remote.target, entry));
+            else items.push(driveItem(remote.target, entry, remote.drive));
           },
         });
         duplicates += listed.duplicates.length;
