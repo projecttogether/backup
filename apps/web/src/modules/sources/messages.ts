@@ -23,6 +23,8 @@ export const messages = defineMessages({
     kindPersonio: "People with their attributes, and their documents, through Personio's API.",
     kindS3Bucket: "The files in an S3-compatible bucket, such as an app's uploads, through a read-only key.",
     kindGithub: "GitHub repositories with every branch and tag, and their wikis, through a read-only token.",
+    kindHubSpot:
+      "Contacts, companies, deals, tickets and activities with every property, through a HubSpot private app.",
     chooseTitle: "Add source",
     chooseDescription: "Choose what to back up.",
     // Back up now
@@ -156,6 +158,12 @@ export const messages = defineMessages({
       "A fine-grained personal access token with read-only access to Contents and Metadata of these repositories, or a classic token with the repo scope.",
     repositories: "Repositories",
     moreRepositories: "and {count} more",
+    // HubSpot
+    hubspotTitle: "HubSpot",
+    hubspotHelp:
+      "Create a private app in HubSpot (Settings → Integrations → Private Apps) with these read scopes, and paste its access token.",
+    hubspotScopes: "Read scopes",
+    accessToken: "Access token",
     // Buttons and results
     create: "Add source",
     save: "Save",

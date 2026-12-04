@@ -22,10 +22,12 @@ import {
  *                 in it), through a read-only key (rclone)
  *   github        GitHub repositories and their wikis, each a git bundle,
  *                 through a read-only token (git)
+ *   hubspot       HubSpot's CRM: records with every property, their associations,
+ *                 owners, pipelines and property definitions (a private app's token)
  * Secrets (keys, client secrets) are write-only: the API answers with hints.
  */
 
-export const SOURCE_KINDS = ["app", "google_drive", "personio", "s3_bucket", "github"] as const;
+export const SOURCE_KINDS = ["app", "google_drive", "personio", "s3_bucket", "github", "hubspot"] as const;
 export const sourceKindSchema = z.enum(SOURCE_KINDS);
 export type SourceKind = z.infer<typeof sourceKindSchema>;
 
@@ -185,6 +187,19 @@ export const githubConfigViewSchema = z.object({
   tokenHint: z.string().nullable(),
 });
 
+/* ---------- HubSpot ---------- */
+
+/** Nothing to set: the access token says which account. */
+export const hubspotConfigSchema = z.object({});
+export type HubSpotConfig = z.infer<typeof hubspotConfigSchema>;
+
+/** The access token of a private app with read scopes. */
+export const hubspotSecretsInputSchema = z.object({ accessToken: secretInput(500) });
+
+export const hubspotConfigViewSchema = hubspotConfigSchema.extend({
+  accessTokenHint: z.string().nullable(),
+});
+
 /* ---------- Sources ---------- */
 
 /**
@@ -245,6 +260,7 @@ export const sourceSchema = z.discriminatedUnion("kind", [
     agent: z.null(),
   }),
   z.object({ ...sourceBase, kind: z.literal("github"), config: githubConfigViewSchema, agent: z.null() }),
+  z.object({ ...sourceBase, kind: z.literal("hubspot"), config: hubspotConfigViewSchema, agent: z.null() }),
 ]);
 export type Source = z.infer<typeof sourceSchema>;
 
@@ -284,6 +300,12 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
     kind: z.literal("github"),
     config: githubConfigSchema,
     secrets: githubSecretsInputSchema.default({}),
+  }),
+  z.object({
+    ...inputBase,
+    kind: z.literal("hubspot"),
+    config: hubspotConfigSchema.default({}),
+    secrets: hubspotSecretsInputSchema.default({}),
   }),
 ]);
 export type SourceInput = z.input<typeof sourceInputSchema>;
@@ -327,4 +349,5 @@ export const SOURCE_KIND_LABELS: Record<SourceKind, string> = {
   personio: "Personio",
   s3_bucket: "S3 bucket",
   github: "GitHub",
+  hubspot: "HubSpot",
 };

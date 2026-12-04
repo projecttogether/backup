@@ -29,6 +29,7 @@ const PUBLIC_HOSTS = new Set([
   // What the sources and the docs connect to.
   "api.personio.de",
   "api.github.com",
+  "api.hubapi.com",
   "www.googleapis.com",
   "console.cloud.google.com",
   "admin.google.com",

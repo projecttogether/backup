@@ -13,6 +13,7 @@ export const IDS = {
   personio: "0b5a3e5e-3c1f-4d8e-9f3a-000000000003",
   s3: "0b5a3e5e-3c1f-4d8e-9f3a-000000000004",
   github: "0b5a3e5e-3c1f-4d8e-9f3a-000000000005",
+  hubspot: "0b5a3e5e-3c1f-4d8e-9f3a-000000000006",
   run: "0b5a3e5e-3c1f-4d8e-9f3a-0000000000a1",
 };
 
@@ -114,6 +115,18 @@ export function githubSource(overrides: Partial<Extract<Source, { kind: "github"
     name: "Code",
     kind: "github",
     config: { repositories: ["acme/website", "acme/handbook"], tokenHint: "…c0de" },
+    agent: null,
+    ...overrides,
+  };
+}
+
+export function hubspotSource(overrides: Partial<Extract<Source, { kind: "hubspot" }>> = {}): Source {
+  return {
+    ...base,
+    id: IDS.hubspot,
+    name: "CRM",
+    kind: "hubspot",
+    config: { accessTokenHint: "…c0de" },
     agent: null,
     ...overrides,
   };

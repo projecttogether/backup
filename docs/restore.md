@@ -10,8 +10,8 @@ On a source's page, each snapshot has a **Download** link:
 
 - **App (backup agent):** a tar file (`backup.tar` of the snapshot) with
   `manifest.json`, `db.dump` and `volumes/<name>/`.
-- **Google Drive, Personio, S3 bucket, GitHub:** a zip file of the copy at
-  that time.
+- **Google Drive, Personio, S3 bucket, GitHub, HubSpot:** a zip file of the
+  copy at that time.
 
 Every download is in the audit log.
 
@@ -137,6 +137,23 @@ git push https://github.com/acme/website.git 'refs/heads/*:refs/heads/*' 'refs/t
 
 A wiki goes back the same way, to `https://github.com/acme/website.wiki.git`,
 once the repository's wiki has a first page.
+
+## HubSpot
+
+```sh
+restic restore <snapshot> --target ./restore
+```
+
+Each object's records are in `<object>/records-*.ndjson`, one JSON object
+per line; `properties/`, `owners.json` and `pipelines/` explain their
+values, and `associations/` links them. HubSpot has no import of a whole
+export: take the records you need. HubSpot's import takes CSV files, for
+example:
+
+```sh
+jq -r '[.id, .properties.email, .properties.firstname, .properties.lastname] | @csv' \
+  contacts/records-*.ndjson > contacts.csv
+```
 
 ## This app (Backup)
 

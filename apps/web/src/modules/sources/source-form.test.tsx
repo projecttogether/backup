@@ -1,7 +1,16 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appSource, driveSource, githubSource, IDS, personioSource, s3Source, target } from "@/test-fixtures";
+import {
+  appSource,
+  driveSource,
+  githubSource,
+  hubspotSource,
+  IDS,
+  personioSource,
+  s3Source,
+  target,
+} from "@/test-fixtures";
 import { renderPage, requests, stubApi } from "@/test-utils";
 import { EditSourcePage, NewSourcePage } from "./source-form-page";
 
@@ -354,5 +363,60 @@ describe("source form", () => {
     const body = requests(fetch, `PUT /sources/${IDS.github}`)[0]!.body as Record<string, unknown>;
     expect(body.config).toEqual({ repositories: ["acme/website", "acme/handbook"] });
     expect(body.secrets).toEqual({});
+  });
+
+  it("asks for a HubSpot private app's access token, with the scopes it needs", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      "POST /sources": { status: 201, body: { source: hubspotSource(), token: null } },
+    });
+    const user = userEvent.setup();
+    const { router } = renderPage(<NewSourcePage kind="hubspot" />);
+    await user.type(await screen.findByLabelText("Name"), "CRM");
+    expect(screen.getByText(/Settings → Integrations → Private Apps/)).toBeVisible();
+    const scopes = screen.getByRole("region", { name: "Read scopes" });
+    expect(within(scopes).getByText("crm.objects.contacts.read")).toBeVisible();
+    expect(within(scopes).getByText("sales-email-read")).toBeVisible();
+    // Write-only: hidden while typed.
+    const token = screen.getByLabelText("Access token");
+    expect(token).toHaveAttribute("type", "password");
+    await user.type(token, "pat-eu1-0000");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(requests(fetch, "POST /sources")).toHaveLength(1));
+    expect(requests(fetch, "POST /sources")[0]!.body).toMatchObject({
+      kind: "hubspot",
+      name: "CRM",
+      config: {},
+      secrets: { accessToken: "pat-eu1-0000" },
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.hubspot}`));
+  });
+
+  it("keeps a stored HubSpot token unless it is replaced", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.hubspot}`]: { body: hubspotSource() },
+      [`PUT /sources/${IDS.hubspot}`]: {
+        status: 422,
+        body: {
+          error: {
+            code: "validation_error",
+            message: "Check the highlighted fields",
+            fields: { "secrets.accessToken": "Enter the access token" },
+          },
+        },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.hubspot} />);
+    expect(await screen.findByText("Stored (…c0de)")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.hubspot}`)).toHaveLength(1));
+    expect(requests(fetch, `PUT /sources/${IDS.hubspot}`)[0]!.body).toMatchObject({
+      kind: "hubspot",
+      config: {},
+      secrets: {},
+    });
+    expect(await screen.findByText("Enter the access token")).toBeVisible();
   });
 });

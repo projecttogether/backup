@@ -8,9 +8,10 @@ app server(s)                                   Backup
 │ backup agent (agent/) ───┼── HTTPS (out) ────►│        restic backup ────┼──► S3 bucket
 └──────────────────────────┘                    │ worker: schedules        │    (restic repository:
 Google Drive ◄── rclone (read-only) ────────────┤  Drive, S3, Personio,    │     encrypted, deduplicated,
-S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, self, upkeep,   │     Object Lock)
-Personio API ◄── fetch (read-only) ─────────────┤  alerts                  │
+S3 bucket ◄───── rclone (read-only) ────────────┤  GitHub, HubSpot, self,  │     Object Lock)
+Personio API ◄── fetch (read-only) ─────────────┤  upkeep, alerts          │
 GitHub ◄──────── git (read-only) ───────────────┤                          │
+HubSpot API ◄─── fetch (read-only) ─────────────┤                          │
                                                 └─ PostgreSQL ─────────────┘
 ```
 
@@ -47,7 +48,7 @@ summary.
   comes from its schedule (a cron expression in `TZ`). The daily upkeep
   queues `self` and `maintenance`.
 - **Executing** (worker, one at a time): Google Drive, S3 bucket,
-  Personio and GitHub backups, `self`, and the upkeep. The upkeep starts only while no
+  Personio, GitHub and HubSpot backups, `self`, and the upkeep. The upkeep starts only while no
   backup runs.
 - **App sources** wait for their agent. A queued run nobody picks up within
   2 hours fails.
@@ -118,7 +119,7 @@ backup.tar` and keeps an upload session in memory.
    that the agent could not produce the stream. No part or progress for 60
    minutes ends the upload.
 
-## Google Drive, S3 buckets, Personio and GitHub
+## Google Drive, S3 buckets, Personio, GitHub and HubSpot
 
 Each is backed up through an outline (`sources/outline.ts`): the copy in
 `DATA_DIR/staging/<source id>` holds every file of the last snapshot with
@@ -126,7 +127,8 @@ its size and time but without content (sparse), and the manifest in
 `DATA_DIR/outline/<source id>` lists them with their version (size and
 time, or a hash) and the snapshot they are in (the parent). A source lists
 what it holds (`list`) and downloads what it is given (`fetch`); the
-outline does the rest:
+outline does the rest (and calls the source's `close` when the backup
+ends):
 
 1. **Plan:** listed files that are new, changed (another version) or not as
    the manifest says on disk are downloaded; files neither listed nor kept
@@ -205,6 +207,22 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   renamed into place; the clone is removed, also on failure. A missing
   wiki ("not found") is no wiki; a repository that cannot be listed is
   kept, and the run fails when none can be listed.
+- **HubSpot:** `sources/hubspot.ts`, with a private app's token, at most
+  three requests at a time and about nine a second; a 429 is waited out
+  (`Retry-After`, else 10 seconds), the daily limit and a refused token
+  fail the run. `list` reads the whole account: each object's property
+  names, its IDs (CRM v3 list, in pages of 100), its records (batch read,
+  100 per request, every property), and the associations of the record
+  types (v4 batch read, 1,000 per request, 100 if HubSpot refuses that
+  many). Records are written, sorted by ID, into files of the spool
+  (`DATA_DIR/outline/<source id>/spool`, beside the copy) of at most 5,000
+  lines; a file ends after a line whose ID's hash is a multiple of 2,000
+  (and at least 1,000 lines), so that a record added or deleted changes
+  one file. Each file's version is its SHA-256. `fetch` moves the files
+  asked for into the copy (a rename; a copy under a temporary name across
+  file systems), `close` removes the spool. The IDs are kept as numbers (8
+  bytes each); only a few batches of records are in memory at once. An
+  object HubSpot refuses (403) is an error line, and its folders are kept.
 
 ## The target
 

@@ -2,8 +2,9 @@
 
 ProjectTogether's open-source backup app. Self-hosted backups of what an
 organization cannot lose: the database and files of its apps, Google Drive,
-Personio, S3 buckets and GitHub repositories, encrypted and deduplicated into one repository in
-S3-compatible storage such as Hetzner Object Storage.
+Personio, S3 buckets, GitHub repositories and HubSpot, encrypted and
+deduplicated into one repository in S3-compatible storage such as Hetzner
+Object Storage.
 
 - **One dashboard.** Every source with its status (OK, failed, overdue,
   running), its last successful backup, size and next run; the target with
@@ -23,6 +24,9 @@ S3-compatible storage such as Hetzner Object Storage.
   bucket.
 - **GitHub:** repositories with every branch, tag and pull request, and
   their wikis, as git bundles, through a read-only token.
+- **HubSpot:** the CRM's contacts, companies, deals, tickets and
+  activities with every property, their associations, the owners and the
+  pipelines, through a private app with read scopes.
 - **restic does the work:** encryption, deduplication, compression,
   snapshots, retention per source and integrity checks. One schedule and
   one retention per source; a daily upkeep.
@@ -50,7 +54,7 @@ backup agent is a Go program with an image of its own.
   Storage with Object Lock and lifecycle rules), settings from the command
   line, upgrades, builds and deploys.
 - [Sources](docs/sources.md): connecting apps (through the backup agent),
-  Google Drive, Personio, S3 buckets and GitHub.
+  Google Drive, Personio, S3 buckets, GitHub and HubSpot.
 - [Restore](docs/restore.md): getting data back, with or without the app.
 - [Configuration](docs/configuration.md): every environment variable.
 - [Architecture](docs/architecture.md): how it works inside.
