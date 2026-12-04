@@ -79,7 +79,7 @@ describe("source page", () => {
     expect(alert).toHaveTextContent("The service account sees the drive.");
     expect(alert).toHaveTextContent("Items found: 1,234");
     expect(alert).toHaveTextContent("Size: 5 GB");
-    expect(alert).toHaveTextContent("Free space for the local copy: 80 GB");
+    expect(alert).toHaveTextContent("Free space for downloads: 80 GB");
   });
 
   it("pauses with the current settings and without secrets", async () => {

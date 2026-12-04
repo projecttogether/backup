@@ -1,16 +1,16 @@
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PersonioConfig, SourceTest } from "@backup/shared/api/sources";
-import { folderName, stagingDir } from "./google-drive";
+import { folderName, type FetchFailure, type OutlineItem, type OutlineSource } from "./outline";
 import { sourceSecret, type SourceRow } from "./service";
 
 /*
  * Personio: people with every attribute the API credential may read
  * (Personnel Data API v1, GET /v1/company/employees), and each person's
  * documents (Document Management API v2, in beta: one list per person,
- * then a download per document). The export is written into the source's
- * local copy; restic backs it up. Documents already copied are not
- * downloaded again.
+ * then a download per document). The lists are written as files; the
+ * backup (outline.ts) downloads only documents it does not hold yet.
  *
  * Layout of the copy:
  *   export.json                 when, what, counts
@@ -339,113 +339,157 @@ export async function testPersonio(source: SourceRow, fetchImpl?: typeof fetch):
   }
 }
 
-export type ExportResult = { warnings: string[]; errors: string[]; people: number; documents: number };
+/** A file the export writes: its version is its content's hash, so an unchanged list is not saved again. */
+function exportFile(file: string, content: string): OutlineItem {
+  return {
+    path: file,
+    version: createHash("sha256").update(content).digest("hex"),
+    size: Buffer.byteLength(content),
+    modTime: null,
+    content,
+  };
+}
 
-/** Writes the export into the source's local copy. Throws when the people cannot be read. */
-export async function exportPersonio(
+/**
+ * The source for the backup: the people, their attributes and the lists of
+ * documents are read at once (they are small); documents are downloaded
+ * when the backup asks for them. Throws when the people cannot be read.
+ */
+export function personioOutline(
   source: SourceRow,
   options: { signal: AbortSignal; log: (line: string) => Promise<void>; fetchImpl?: typeof fetch },
-): Promise<ExportResult> {
+): OutlineSource {
   const settings = source.config as PersonioConfig;
   const client = clientOf(source, options.signal, options.fetchImpl);
-  const root = stagingDir(source.id);
-  await mkdir(root, { recursive: true });
-  const warnings: string[] = [];
-  const errors: string[] = [];
-
-  const attributes = await client.attributes();
-  const employees = await client.employees(attributes.map((attribute) => attribute.key));
-  await options.log(`${employees.length} people, ${attributes.length} attributes`);
-  await writeFile(path.join(root, "attributes.json"), JSON.stringify(attributes, null, 2));
-  await writeFile(path.join(root, "employees.json"), JSON.stringify(employees, null, 2));
-  await writeFile(path.join(root, "employees.csv"), employeesCsv(attributes, employees));
-
-  let documents = 0;
-  const documentsRoot = path.join(root, "documents");
-  if (settings.documents) {
-    try {
-      await writeFile(
-        path.join(root, "document-categories.json"),
-        JSON.stringify(await client.documentCategories(), null, 2),
+  /** The document ID of each document's path. */
+  const documentIds = new Map<string, string>();
+  return {
+    async list() {
+      const items: OutlineItem[] = [];
+      const warnings: string[] = [];
+      const errors: string[] = [];
+      const attributes = await client.attributes();
+      const employees = await client.employees(attributes.map((attribute) => attribute.key));
+      await options.log(`${employees.length} people, ${attributes.length} attributes`);
+      items.push(
+        exportFile("attributes.json", JSON.stringify(attributes, null, 2)),
+        exportFile("employees.json", JSON.stringify(employees, null, 2)),
+        exportFile("employees.csv", employeesCsv(attributes, employees)),
       );
-    } catch (error) {
-      warnings.push(`Document categories: ${error instanceof Error ? error.message : "not readable"}`);
-    }
-    await mkdir(documentsRoot, { recursive: true });
-    const folders = new Set<string>();
-    let refused = 0;
-    for (const employee of employees) {
-      options.signal.throwIfAborted();
-      const folder = personFolder(employee);
-      folders.add(folder);
-      const directory = path.join(documentsRoot, folder);
-      let list: DocumentItem[];
-      try {
-        list = await client.documents(employee.id);
-      } catch (error) {
-        if (error instanceof PersonioError && (error.status === 401 || error.status === 403)) refused += 1;
-        errors.push(`${employee.id}: ${error instanceof Error ? error.message : "documents not listed"}`);
-        if (refused >= 3 && refused === errors.length) {
-          warnings.push(
-            "Personio refused to list documents: give the API credential read access to documents",
+
+      let documents = 0;
+      let categoriesFailed = false;
+      /** People whose list of documents failed: their folders stay as they are. */
+      const unlisted = new Set<string>();
+      const listed = new Set<string>();
+      if (settings.documents) {
+        try {
+          items.push(
+            exportFile(
+              "document-categories.json",
+              JSON.stringify(await client.documentCategories(), null, 2),
+            ),
           );
-          break;
+        } catch (error) {
+          categoriesFailed = true;
+          warnings.push(`Document categories: ${error instanceof Error ? error.message : "not readable"}`);
         }
-        continue;
+        let refused = 0;
+        for (const employee of employees) {
+          options.signal.throwIfAborted();
+          const folder = personFolder(employee);
+          let list: DocumentItem[];
+          try {
+            list = await client.documents(employee.id);
+          } catch (error) {
+            unlisted.add(folder);
+            if (error instanceof PersonioError && (error.status === 401 || error.status === 403))
+              refused += 1;
+            errors.push(`${employee.id}: ${error instanceof Error ? error.message : "documents not listed"}`);
+            if (refused >= 3 && refused === errors.length) {
+              warnings.push(
+                "Personio refused to list documents: give the API credential read access to documents",
+              );
+              break;
+            }
+            continue;
+          }
+          listed.add(folder);
+          items.push(exportFile(`documents/${folder}/documents.json`, JSON.stringify(list, null, 2)));
+          for (const item of list) {
+            const file = `documents/${folder}/${folderName(`${item.id} ${item.name}`) || item.id}`;
+            documentIds.set(file, item.id);
+            // A document's content does not change; its size tells a new upload under the same ID.
+            items.push({ path: file, version: String(item.size ?? ""), size: item.size, modTime: null });
+            documents += 1;
+          }
+        }
+        if (errors.length > 0) warnings.push(`${errors.length} list(s) of documents could not be read`);
+        await options.log(`${documents} documents`);
       }
-      await mkdir(directory, { recursive: true });
-      await writeFile(path.join(directory, "documents.json"), JSON.stringify(list, null, 2));
-      const files = new Set(["documents.json"]);
-      for (const item of list) {
-        const file = folderName(`${item.id} ${item.name}`) || item.id;
-        files.add(file);
-        const target = path.join(directory, file);
-        const existing = await stat(target).catch(() => null);
-        if (existing && (item.size === null || existing.size === item.size)) {
-          documents += 1;
+      items.push(
+        exportFile(
+          "export.json",
+          JSON.stringify(
+            {
+              format: 1,
+              exportedAt: new Date().toISOString(),
+              baseUrl: settings.baseUrl,
+              people: employees.length,
+              attributes: attributes.length,
+              documents: settings.documents ? documents : null,
+              problems: errors.length,
+            },
+            null,
+            2,
+          ),
+        ),
+      );
+      const listsFailed = errors.length > 0;
+      return {
+        items,
+        warnings,
+        errors,
+        keep: (file) => {
+          if (file === "document-categories.json") return categoriesFailed;
+          if (!settings.documents || !file.startsWith("documents/")) return false;
+          const folder = file.split("/")[1] ?? "";
+          // People who are no longer in Personio leave the copy (earlier snapshots keep them), unless lists failed.
+          return unlisted.has(folder) || (listsFailed && !listed.has(folder));
+        },
+      };
+    },
+    async fetch(batch, root) {
+      const failures: FetchFailure[] = [];
+      for (const item of batch) {
+        options.signal.throwIfAborted();
+        const id = documentIds.get(item.path);
+        if (!id) {
+          failures.push({ path: item.path, message: "not in the list of documents" });
           continue;
         }
-        const response = await client.download(item.id);
+        const response = await client.download(id);
         if (!response.ok) {
           await response.body?.cancel();
-          errors.push(
-            `${employee.id}/${item.id}: ${response.status === 409 ? "Personio marked the file unsafe" : `HTTP ${response.status}`}`,
-          );
+          failures.push({
+            path: item.path,
+            message: response.status === 409 ? "Personio marked the file unsafe" : `HTTP ${response.status}`,
+          });
           continue;
         }
-        await writeFile(target, Buffer.from(await response.arrayBuffer()));
-        documents += 1;
+        const target = path.join(root, item.path);
+        const temporary = `${target}.${randomBytes(4).toString("hex")}.download`;
+        await mkdir(path.dirname(target), { recursive: true });
+        try {
+          await writeFile(temporary, Buffer.from(await response.arrayBuffer()));
+          await rename(temporary, target);
+        } catch (error) {
+          await rm(temporary, { force: true });
+          if (options.signal.aborted) throw error;
+          failures.push({ path: item.path, message: "the download broke off" });
+        }
       }
-      for (const entry of await readdir(directory)) {
-        if (!files.has(entry)) await rm(path.join(directory, entry), { force: true });
-      }
-    }
-    // People who are no longer in Personio leave the copy (earlier snapshots keep them).
-    if (errors.length === 0) {
-      for (const entry of await readdir(documentsRoot)) {
-        if (!folders.has(entry)) await rm(path.join(documentsRoot, entry), { recursive: true, force: true });
-      }
-    }
-    if (errors.length > 0) warnings.push(`${errors.length} document(s) or lists could not be read`);
-    await options.log(`${documents} documents`);
-  } else {
-    await rm(documentsRoot, { recursive: true, force: true });
-  }
-  await writeFile(
-    path.join(root, "export.json"),
-    JSON.stringify(
-      {
-        format: 1,
-        exportedAt: new Date().toISOString(),
-        baseUrl: settings.baseUrl,
-        people: employees.length,
-        attributes: attributes.length,
-        documents: settings.documents ? documents : null,
-        problems: errors.length,
-      },
-      null,
-      2,
-    ),
-  );
-  return { warnings, errors, people: employees.length, documents };
+      return failures;
+    },
+  };
 }

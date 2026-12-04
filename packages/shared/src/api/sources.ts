@@ -244,7 +244,7 @@ export const sourceTestSchema = z.object({
   items: z.number().nullable(),
   /** Their size in bytes, when known. */
   bytes: z.number().nullable(),
-  /** Free space for the local copy (Google Drive, S3 bucket), in bytes. */
+  /** Free space in the data volume for downloads (Google Drive, S3 bucket), in bytes. */
   freeBytes: z.number().nullable(),
 });
 export type SourceTest = z.infer<typeof sourceTestSchema>;

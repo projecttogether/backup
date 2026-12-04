@@ -23,9 +23,12 @@ the app backs up of itself. Every environment variable is described in
 - **An OpenID Connect provider** for sign-in (Keycloak, Microsoft Entra ID,
   Google, Authentik, …).
 - **An S3-compatible bucket** for the backups ([below](#the-bucket)).
-- **Disk space** in the `data` volume for the local copies of Google Drive,
-  S3 buckets and Personio (as much as they hold) and restic's cache (a few
-  percent of the repository).
+- **Disk space** in the `data` volume for the downloads of a backup run and
+  restic's cache (a few percent of the repository). The local copies of
+  Google Drive, S3 buckets and Personio hold no content between runs
+  ([Sources](sources.md#how-large-sources-fit)); more room only means fewer
+  parts in a first backup. The volume must keep empty files sparse (ext4,
+  XFS and Btrfs do).
 
 ## What runs
 

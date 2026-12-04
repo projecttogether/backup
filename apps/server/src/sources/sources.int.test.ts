@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
 import { getDb } from "../db/client";
 import { sources } from "../db/schema";
-import { backupDirectory, listSnapshots, sourceTag } from "../restic/restic";
+import { backupOutlineDirectory, listSnapshots, sourceTag } from "../restic/restic";
 import { openRepository } from "../target/target";
 import { forgetDeletedSources } from "../worker/maintenance";
 import { createUser, request, resetDatabase, setUpTarget, testApp } from "../test/helpers";
@@ -203,7 +203,12 @@ describe("sources", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "backups-source-"));
     await writeFile(path.join(directory, "a.txt"), "hello");
     for (const id of [keep.body.source.id, forget.body.source.id]) {
-      await backupDirectory(repository, { tag: sourceTag(id), directory });
+      await backupOutlineDirectory(repository, {
+        tag: sourceTag(id),
+        directory,
+        parent: null,
+        onRead: () => undefined,
+      });
     }
     // That snapshot holds no backup.tar (it is a folder): restic dump fails, and so does the download.
     const [snapshot] = await listSnapshots(repository, sourceTag(keep.body.source.id));

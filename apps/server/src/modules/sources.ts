@@ -18,7 +18,7 @@ import { runView } from "../runs/service";
 import { dumpSnapshot, listSnapshots, sourceTag, type SnapshotInfo } from "../restic/restic";
 import { openRepository } from "../target/target";
 import { STREAM_FILENAME } from "../sources/agent";
-import { stagingDir } from "../sources/google-drive";
+import { stagingDir } from "../sources/outline";
 import { deleteSource, startBackup, testSource } from "../sources/manage";
 import {
   createSource,

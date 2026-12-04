@@ -67,11 +67,10 @@ source.
 ## Google Drive
 
 For Google Workspace. A service account acts, with domain-wide delegation,
-as a Workspace user with read-only access to Drive, and copies a shared
-drive or a set of folders into the app's local copy (`/data/staging`). Each
-run copies only what changed; restic then saves the copy as a snapshot.
-Google Docs, Sheets, Slides and Drawings are saved as `.docx`, `.xlsx`,
-`.pptx` and `.svg`.
+as a Workspace user with read-only access to Drive, and lists a shared
+drive or a set of folders. Each run downloads only what is new or changed
+([below](#how-large-sources-fit)). Google Docs, Sheets, Slides and Drawings
+are saved as `.docx`, `.xlsx`, `.pptx` and `.svg`.
 
 1. **Service account:** in the [Google Cloud console](https://console.cloud.google.com),
    in a project of your organization, enable the Google Drive API, create a
@@ -88,25 +87,20 @@ Google Docs, Sheets, Slides and Drawings are saved as `.docx`, `.xlsx`,
    address, either the shared drive's ID or the folders' IDs (the last part
    of their address, `drive.google.com/drive/folders/<id>`) with a name for
    each, and the JSON key.
-5. **Test** checks access and counts the files. The first backup checks that
-   the data volume has room for the copy, and refuses otherwise.
+5. **Test** checks access and counts the files.
 
-Files that cannot be copied (for example a Google document larger than
+Files that cannot be downloaded (for example a Google document larger than
 Google's export limit) are listed in the run's log, and the run ends with a
-warning; the rest is saved. When Google refuses the whole copy (wrong key,
-missing delegation), the run fails and saves nothing, so an old copy is
-never saved as if it were new. Whether Google's export limit of 10 MB
-applies to rclone's way of exporting is not verified.
-
-Why the local copy: the size of a drive is not known in advance, and the
-copy lets each run fetch only what changed. It needs as much disk space as
-the drive holds. The copy is not encrypted on the app's server; the
-snapshots in the bucket are.
+warning; the snapshot holds their earlier version, if there is one. When
+Google refuses the listing (wrong key, missing delegation, a folder that
+cannot be read), the run fails and saves nothing, so an old state is never
+saved as if it were current. Whether Google's export limit of 10 MB applies
+to rclone's way of exporting is not verified.
 
 ## Personio
 
 Every person with every attribute the API credential may read, and each
-person's documents. Each run writes:
+person's documents. Each run saves:
 
 | File                                        | Content                                                                             |
 | ------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -125,8 +119,8 @@ person's documents. Each run writes:
 3. **Test** counts the people and checks that documents can be listed.
 
 People come from Personio's API v1, documents from its Document Management
-API v2, which Personio calls beta. Documents already in the copy are not
-downloaded again. Documents that cannot be downloaded (for example marked
+API v2, which Personio calls beta. Documents already in a snapshot are not
+downloaded again ([below](#how-large-sources-fit)). Documents that cannot be downloaded (for example marked
 unsafe by Personio's virus scan) are listed in the run's log, and the run
 ends with a warning. Documents of Personio Payroll and DATEV are not
 available through the API.
@@ -147,9 +141,8 @@ app that keeps its files in a bucket, which its backup agent does not see:
 back up the bucket with this source, and the app's database with an app
 source.
 
-rclone copies the objects into Backup's local copy (`/data/staging`); each
-run fetches only the objects whose size or upload time changed. restic then
-saves the copy as a snapshot.
+rclone lists the bucket; each run downloads only the objects whose size or
+upload time changed ([below](#how-large-sources-fit)).
 
 1. **A key that may only read the bucket:** list and read its objects
    (`s3:ListBucket`, `s3:GetObject`); Backup never writes to it. Hetzner's
@@ -161,18 +154,43 @@ saves the copy as a snapshot.
    one, the bucket's name, optionally a folder in it (only the objects under
    it), and the key. The secret key is stored encrypted and never shown
    again.
-3. **Test** counts the objects and their size. The first backup checks that
-   the data volume has room for the copy, and refuses otherwise.
+3. **Test** counts the objects and their size.
 
-Objects that cannot be copied are listed in the run's log, and the run ends
-with a warning; the rest is saved. When the bucket refuses the whole copy
-(wrong key, missing bucket), the run fails and saves nothing, so an old copy
-is never saved as if it were new. A folder that does not exist counts as
-empty: **Test** then says that it found no objects.
+Objects that cannot be downloaded are listed in the run's log, and the run
+ends with a warning; the snapshot holds their earlier version, if there is
+one. When the bucket refuses the listing (wrong key, missing bucket), the
+run fails and saves nothing, so an old state is never saved as if it were
+current. A folder that does not exist counts as empty: **Test** then says
+that it found no objects.
 
-Like Google Drive, the copy needs as much disk space as the bucket holds,
-and it is not encrypted on Backup's server; the snapshots in the target
-are.
+## How large sources fit
+
+Google Drive, S3 buckets and Personio can hold far more than Backup's
+server has room for. Their local copy (`/data/staging/<source id>`) is an
+outline: every file of the last snapshot is there with its size and time,
+but empty (a sparse file that takes no room). Each run:
+
+1. lists the source and compares it with the files of the last snapshot;
+2. downloads only what is new or changed;
+3. saves the snapshot: restic takes every unchanged file from the last
+   snapshot, without reading it, and reads the downloaded ones;
+4. empties the downloaded files again.
+
+So the data volume needs room for one run's downloads, not for the source.
+When they do not fit in half of the free space (a first backup, for
+example), the run downloads them in parts and saves a snapshot after each
+(tag `partial:<source id>`, not shown as the source's); once the last part
+is saved, the run forgets them. A run that stops in between goes on from
+the last part next time.
+
+restic reports every file it reads. Should it read a file the copy holds
+without content, the run removes that snapshot and fails, and the next run
+downloads the file again: a snapshot never holds an empty file in place of
+a real one. When the last snapshot is gone from the repository (or the
+target changed), the next run downloads everything again.
+
+Downloads are not encrypted on Backup's server while a run saves them; the
+snapshots in the bucket are.
 
 ## From the command line
 

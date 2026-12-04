@@ -163,7 +163,7 @@ export const messages = defineMessages({
     testFailed: "Test failed",
     testItems: "Items found",
     testSize: "Size",
-    testFree: "Free space for the local copy",
+    testFree: "Free space for downloads",
     dismiss: "Dismiss",
     edit: "Edit",
     pause: "Pause",

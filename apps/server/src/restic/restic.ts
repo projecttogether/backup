@@ -36,6 +36,12 @@ export type Repository = {
 export const SNAPSHOT_HOST = "backup";
 
 export const sourceTag = (sourceId: string) => `source:${sourceId}`;
+/**
+ * The snapshots in between of a backup that downloads in several parts (its
+ * first, for example): each holds the parts so far. Never a source's
+ * snapshot; the backup forgets them once its snapshot is saved.
+ */
+export const partialTag = (sourceId: string) => `partial:${sourceId}`;
 export const SELF_TAG = "source:self";
 
 /** A failed restic command. `message` is safe to show admins (no secrets). */
@@ -251,8 +257,11 @@ function statsOf(summary: Summary): RunStats {
   };
 }
 
-/** Reads restic's JSON messages of a backup: the summary and per-item errors. */
-function backupReader() {
+/**
+ * Reads restic's JSON messages of a backup: the summary and per-item errors.
+ * `onRead` gets each file restic read (new or changed, with --verbose).
+ */
+function backupReader(onRead?: (file: string) => void) {
   let summary: Summary | null = null;
   const errors: string[] = [];
   return {
@@ -264,6 +273,15 @@ function backupReader() {
         return;
       }
       if (message.message_type === "summary") summary = message as Summary;
+      if (
+        onRead &&
+        message.message_type === "verbose_status" &&
+        (message.action === "new" || message.action === "modified") &&
+        typeof message.item === "string" &&
+        !message.item.endsWith("/")
+      ) {
+        onRead(message.item);
+      }
       if (message.message_type === "error" && errors.length < 200) {
         const error = message.error as { message?: unknown } | string | undefined;
         const text = typeof error === "string" ? error : String(error?.message ?? "unknown error");
@@ -301,17 +319,35 @@ const backupArgs = (tag: string) => [
   "30m",
 ];
 
-/** Backs up a directory (a local copy of Google Drive or Personio). */
-export async function backupDirectory(
+/**
+ * Backs up a source's local copy, an outline (sources/outline.ts): with
+ * `parent`, restic takes each file whose size and time match the parent
+ * snapshot from it, without reading the file. Inode and ctime do not count:
+ * emptying a file changes both. `onRead` gets each file restic read.
+ */
+export async function backupOutlineDirectory(
   repository: Repository,
-  options: { tag: string; directory: string; signal?: AbortSignal },
+  options: {
+    tag: string;
+    directory: string;
+    parent: string | null;
+    onRead: (file: string) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<BackupResult> {
-  const reader = backupReader();
-  const result = await runRestic(repository, [...backupArgs(options.tag), options.directory], {
-    signal: options.signal,
-    onLine: reader.onLine,
-    collect: false,
-  });
+  const reader = backupReader(options.onRead);
+  const result = await runRestic(
+    repository,
+    [
+      ...backupArgs(options.tag),
+      "--verbose",
+      "--ignore-inode",
+      "--ignore-ctime",
+      ...(options.parent ? ["--parent", options.parent] : []),
+      options.directory,
+    ],
+    { signal: options.signal, onLine: reader.onLine, collect: false },
+  );
   return reader.result(result.code, result.stderr);
 }
 
@@ -426,12 +462,14 @@ export type SnapshotInfo = {
   files: number | null;
 };
 
+/** The snapshots with the tag (any of the tags), newest first; all without one. */
 export async function listSnapshots(
   repository: Repository,
-  tag?: string,
+  tag?: string | string[],
   signal?: AbortSignal,
 ): Promise<SnapshotInfo[]> {
-  const args = ["snapshots", "--json", "--no-lock", ...(tag ? ["--tag", tag] : [])];
+  const tags = tag === undefined ? [] : Array.isArray(tag) ? tag : [tag];
+  const args = ["snapshots", "--json", "--no-lock", ...tags.flatMap((item) => ["--tag", item])];
   const timeout = AbortSignal.timeout(300_000);
   const result = await runOrThrow(repository, args, "The snapshots could not be listed", {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

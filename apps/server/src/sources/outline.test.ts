@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { folderName, isSafePath, planParts, type OutlineItem } from "./outline";
+
+const item = (path: string, size: number | null, content?: string): OutlineItem => ({
+  path,
+  version: "1",
+  size,
+  modTime: null,
+  ...(content === undefined ? {} : { content }),
+});
+
+describe("the outline", () => {
+  it("makes folder names safe", () => {
+    expect(folderName("  ../a:b*c?  ")).toBe("a b c");
+    expect(folderName("\u0000x")).toBe("x");
+  });
+
+  it("takes only paths that stay inside the copy", () => {
+    expect(isSafePath("a/b c/d.pdf")).toBe(true);
+    expect(isSafePath("a/../b")).toBe(false);
+    expect(isSafePath("../b")).toBe(false);
+    expect(isSafePath("/etc/passwd")).toBe(false);
+    expect(isSafePath("a//b")).toBe(false);
+    expect(isSafePath("a/./b")).toBe(false);
+    expect(isSafePath("")).toBe(false);
+    expect(isSafePath(`a/${"x".repeat(256)}`)).toBe(false);
+  });
+
+  it("splits downloads into parts by size; a larger file is a part of its own", () => {
+    const parts = planParts(
+      [item("c", 40), item("a", 60), item("b", 50), item("big", 500), item("d", null), item("e", 1, "{}")],
+      100,
+      30,
+    );
+    expect(parts.map((part) => part.map((entry) => entry.path))).toEqual([
+      ["a"],
+      ["b"],
+      ["big"],
+      ["c", "d", "e"],
+    ]);
+    expect(planParts([], 100)).toEqual([]);
+  });
+});

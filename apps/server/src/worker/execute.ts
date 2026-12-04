@@ -12,11 +12,12 @@ import {
   lockClaims,
   type RunOutcome,
 } from "../runs/service";
-import { backupCommandOutput, backupDirectory, SELF_TAG, sourceTag, type Repository } from "../restic/restic";
+import { backupCommandOutput, SELF_TAG, type Repository } from "../restic/restic";
 import { openRepository } from "../target/target";
-import { copyDrive, stagingDir } from "../sources/google-drive";
-import { exportPersonio } from "../sources/personio";
-import { copyS3Bucket } from "../sources/s3-bucket";
+import { driveOutline } from "../sources/google-drive";
+import { backupOutline } from "../sources/outline";
+import { personioOutline } from "../sources/personio";
+import { s3BucketOutline } from "../sources/s3-bucket";
 import { getSourceRow } from "../sources/service";
 import { runMaintenance } from "./maintenance";
 
@@ -118,30 +119,20 @@ async function backupSource(
 ): Promise<RunOutcome> {
   const source = await getSourceRow(db, run.sourceId!);
   const log = (line: string) => appendLog(db, run.id, line);
-  const copied =
+  const outline =
     source.kind === "google_drive"
-      ? await copyDrive(source, { signal, log })
+      ? driveOutline(source, { signal, log })
       : source.kind === "s3_bucket"
-        ? await copyS3Bucket(source, { signal, log })
-        : await exportPersonio(source, { signal, log });
-  if (copied.errors.length > 0) await appendLog(db, run.id, ...copied.errors.slice(0, 100));
-  await log("Saving the snapshot");
-  const result = await backupDirectory(repository, {
-    tag: sourceTag(source.id),
-    directory: stagingDir(source.id),
-    signal,
-  });
-  if (result.errors.length > 0) await appendLog(db, run.id, ...result.errors.slice(0, 50));
-  const warnings = [
-    ...copied.warnings,
-    ...(result.incomplete ? ["Some files of the local copy could not be read"] : []),
-  ];
+        ? s3BucketOutline(source, { signal, log })
+        : personioOutline(source, { signal, log });
+  const result = await backupOutline({ sourceId: source.id, repository, source: outline, signal, log });
+  if (result.errors.length > 0) await appendLog(db, run.id, ...result.errors.slice(0, 150));
   await log(`Snapshot ${result.snapshotId.slice(0, 8)} saved`);
   return {
-    status: warnings.length > 0 ? "warning" : "succeeded",
+    status: result.warnings.length > 0 ? "warning" : "succeeded",
     snapshotId: result.snapshotId,
     stats: result.stats,
-    warnings,
+    warnings: result.warnings,
   };
 }
 
