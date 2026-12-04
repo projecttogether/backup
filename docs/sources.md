@@ -89,6 +89,8 @@ are saved as `.docx`, `.xlsx`, `.pptx` and `.svg`.
    last part of their address, `drive.google.com/drive/folders/<id>`, with
    a name for each; or all shared drives), and the JSON key.
 5. **Test** checks access and counts the files.
+6. Optional: under **Skip files**, leave out videos, other file types,
+   folders or large files ([below](#skip-files)).
 
 **All shared drives** backs up every shared drive the user is a member of,
 each in a folder named after the drive (`Finance`, and `Finance 2` for a
@@ -167,6 +169,8 @@ upload time changed ([below](#how-large-sources-fit)).
    it), and the key. The secret key is stored encrypted and never shown
    again.
 3. **Test** counts the objects and their size.
+4. Optional: under **Skip files**, leave out videos, other file types,
+   folders or large objects ([below](#skip-files)).
 
 Objects that cannot be downloaded are listed in the run's log, and the run
 ends with a warning; the snapshot holds their earlier version, if there is
@@ -430,6 +434,39 @@ values", "Count unique values" and "Median" that way: they keep the value
 of Notion's answer for the page, which counts at most 25 related pages. The
 relation itself is saved in full.
 
+Under **Skip files**, a Notion source can leave out uploaded files by type,
+such as videos ([below](#skip-files)). Pages and databases are always
+backed up; `page.json` keeps a skipped file's name. Notion does not say a
+file's size before it is downloaded, so there is no size limit here.
+
+## Skip files
+
+Google Drive, S3 bucket and Notion sources back up every file unless their
+settings skip some, under **Skip files** when adding or editing the source:
+
+- **Skip video files:** MP4, MOV, AVI, MKV, WebM, WMV, MPEG, MTS, MXF and
+  other video formats, by their ending.
+- **Skip these file types:** endings separated by commas, such as
+  `psd, iso, zip`.
+- **Skip these folders** (Google Drive, S3 bucket): one per line, each with
+  everything in it. A name such as `Raw footage` skips every folder with
+  that name, wherever it is. To skip only one of them, add the folder above
+  it: `Marketing/Raw footage`.
+- **Skip files larger than** (Google Drive, S3 bucket): a size in MB or GB.
+  Google Docs, Sheets and Slides have no size before their export and are
+  never skipped by size.
+
+Upper and lower case don't matter. Skipped files are never downloaded and
+are not in new snapshots; the source's page lists the settings, and each
+run's log says how many files it skipped and their size. **Test** counts
+them apart. Earlier snapshots keep the files they hold until the
+retention forgets them, so the space in the bucket frees up only then (and
+not before the bucket's object lock ends, if it has one).
+
+A skipped file is not backed up at all: an `.mp4` may be the only
+recording of an event. Prefer skipping a folder of raw material over a
+file type, and check the run's log after changing the settings.
+
 ## How large sources fit
 
 Google Drive, S3 buckets, Personio, GitHub, HubSpot, Gmail and Notion can hold far more than
@@ -538,11 +575,22 @@ account's JSON key as a string. With `jq`:
     "region": "fsn1",
     "bucket": "acme-media",
     "prefix": "",
-    "accessKeyId": "<access key>"
+    "accessKeyId": "<access key>",
+    "skip": {
+      "videos": true,
+      "fileTypes": ["psd", "iso"],
+      "folders": ["Raw footage", "Marketing/Archive"],
+      "largerThan": 5368709120
+    }
   },
   "secrets": { "secretAccessKey": "<secret key>" }
 }
 ```
+
+`skip` ([Skip files](#skip-files)) works the same for Google Drive; each
+field is optional, and `largerThan` is in bytes (5 GB above:
+5 × 1024³). A change with `--id` replaces the settings: a body without
+`skip` skips nothing.
 
 **GitHub** (`repositories`: `owner/name`, at most 200):
 
@@ -583,7 +631,8 @@ string (as for Google Drive).
 }
 ```
 
-**Notion** (nothing to configure: the integration sees what it is connected to):
+**Notion** (the integration sees what it is connected to; `config` only to
+skip files by type):
 
 ```json
 {
@@ -591,6 +640,7 @@ string (as for Google Drive).
   "name": "Notion",
   "schedule": { "type": "daily", "time": "00:30" },
   "retention": { "daily": 14, "weekly": 8, "monthly": 12, "yearly": 0 },
+  "config": { "skip": { "videos": true, "fileTypes": ["zip"] } },
   "secrets": { "token": "<the internal integration's secret>" }
 }
 ```

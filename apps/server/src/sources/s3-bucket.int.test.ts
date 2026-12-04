@@ -114,4 +114,56 @@ describe("the S3 bucket source, with rclone, restic and S3", () => {
     expect(second.error).toMatch(/^The bucket refused: /);
     expect(await listSnapshots(repository, sourceTag(id))).toHaveLength(2);
   });
+
+  it("skips what its settings say: Test counts it apart, and the backup leaves it out", async () => {
+    const admin = await createUser();
+    await setUpTarget(admin);
+    const created = await s3.fetch(`${TEST_S3.endpoint}/${BUCKET}`, { method: "PUT" });
+    expect([200, 409]).toContain(created.status);
+    const folder = `skip-${Date.now().toString(36)}`;
+    await put(`${folder}/report.pdf`, "report");
+    await put(`${folder}/events/party.MOV`, "a video");
+    await put(`${folder}/Raw footage/take.txt`, "take one");
+    await put(`${folder}/large.bin`, "x".repeat(2000));
+
+    const source = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: {
+        kind: "s3_bucket",
+        name: "Media files",
+        schedule: { type: "daily", time: "02:00" },
+        retention: DEFAULT_RETENTION,
+        config: {
+          endpoint: TEST_S3.endpoint,
+          region: TEST_S3.region,
+          bucket: BUCKET,
+          prefix: folder,
+          accessKeyId: TEST_S3.accessKeyId,
+          skip: { videos: true, folders: ["raw footage"], largerThan: 1024 },
+        },
+        secrets: { secretAccessKey: TEST_S3.secretAccessKey },
+      },
+    });
+    expect(source.status).toBe(201);
+    const id = source.body.source.id as string;
+
+    const test = await request("POST", `/api/v1/sources/${id}/test`, { userId: admin.id, body: {} });
+    expect(test.body).toMatchObject({
+      ok: true,
+      items: 1,
+      bytes: "report".length,
+      skipped: { items: 3, bytes: "a video".length + "take one".length + 2000 },
+    });
+
+    const queued = await request("POST", `/api/v1/sources/${id}/run`, { userId: admin.id, body: {} });
+    expect(await executeNext(getDb())).toBe(true);
+    const [run] = await getDb()
+      .select()
+      .from(runs)
+      .where(eq(runs.id, queued.body.id as string));
+    expect(run!.status).toBe("succeeded");
+    expect(run!.log.join("\n")).toContain("Skipped 3 file(s), 2 KB, as the source's settings say");
+    const snapshots = await listSnapshots(await openRepository(getDb()), sourceTag(id));
+    expect(snapshots[0]!.files).toBe(1);
+  });
 });

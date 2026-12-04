@@ -17,6 +17,7 @@ import {
 } from "./notion";
 import { backupOutline, removeOutline, type Listing } from "./outline";
 import type { SourceRow } from "./service";
+import { skipRules } from "./skip";
 
 /** Whether Sentry's tracing is suppressed right now (it records outgoing requests otherwise). */
 const tracing = vi.hoisted(() => ({ suppressed: false }));
@@ -917,6 +918,26 @@ describe("the Notion source", () => {
     expect(fileName({ key: IMAGE, name: "a/b:c.png" })).toBe(`${IMAGE}-a b c.png`);
     expect(fileName({ key: "cover", name: "" })).toBe("cover-file");
     expect(Buffer.byteLength(fileName({ key: "icon", name: "ü".repeat(100) }))).toBeLessThanOrEqual(155);
+    // A long name keeps its ending, so the file types to skip still see it.
+    const long = fileName({ key: IMAGE, name: `${"Recording ".repeat(12)}.MP4` });
+    expect(long).toMatch(/^[\w-]+-Recording .*…\.mp4$/);
+    expect(long.length - IMAGE.length - 1).toBeLessThanOrEqual(100);
+    expect(skipRules({ videos: true })!.file(`pages/1/files/${long}`, null)).toBe(true);
+    const types = skipRules({ fileTypes: ["tar.gz", "my_type", "café", "ς"] })!;
+    const skips = (name: string) => types.file(`pages/1/files/${fileName({ key: IMAGE, name })}`, null);
+    expect(skips(`${"Old site ".repeat(12)}.tar.gz`)).toBe(true);
+    expect(skips(`${"x".repeat(120)}.my_type`)).toBe(true);
+    expect(skips(`${"x".repeat(120)}.café`)).toBe(true);
+    expect(skips(`${"x".repeat(120)}.Σ`)).toBe(true);
+    expect(skips(`${"a".repeat(93)}.tarball.gz`)).toBe(false);
+    expect(fileName({ key: "env", name: ".env" })).toBe("env-env");
+    expect(
+      fileName({ key: "k", name: `${"a".repeat(80)}${"😀".repeat(15)}.mp4` }).length,
+    ).toBeLessThanOrEqual(102);
+    expect(Buffer.byteLength(fileName({ key: "icon", name: `${"ü".repeat(100)}.png` }))).toBeLessThanOrEqual(
+      155,
+    );
+    expect(fileName({ key: "icon", name: `${"ü".repeat(100)}.png` })).toMatch(/\.png$/);
     expect(fileVersion("https://files.example.org/a/b.png?X-Amz-Signature=1")).toBe(
       fileVersion("https://files.example.org/a/b.png?X-Amz-Signature=2"),
     );

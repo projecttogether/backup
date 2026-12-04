@@ -132,9 +132,11 @@ what it holds (`list`, given each file of the parent with its version) and
 downloads what it is given (`fetch`); the outline does the rest (and calls
 the source's `close` when the backup ends):
 
-1. **Plan:** listed files that are new, changed (another version) or not as
-   the manifest says on disk are downloaded; files neither listed nor kept
-   (`keep`: their listing failed) leave the copy.
+1. **Plan:** files and folders the source's settings skip (`skip`, from
+   `sources/skip.ts`: by type, a folder above them, or size) are left out of
+   the listing, kept files too; listed files that are new, changed (another
+   version) or not as the manifest says on disk are downloaded; files
+   neither listed nor kept (`keep`: their listing failed) leave the copy.
 2. **Parts:** the downloads, sorted by path (or in the listing's order:
    `keepOrder`), are split into parts of half the free space (at least
    1 GB, at most 50,000 files). A changed file's empty version is

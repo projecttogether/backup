@@ -21,6 +21,7 @@ import { notFound, validationError } from "../http/errors";
 import type { Actor } from "../auth/principal";
 import { runView } from "../runs/service";
 import { nextRunAfter, sourceProblem, sourceStatus } from "./schedule";
+import { skipOf } from "./skip";
 
 export type SourceRow = typeof sources.$inferSelect;
 
@@ -148,7 +149,7 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
       return {
         ...base,
         kind: "google_drive",
-        config: { ...(row.config as DriveConfig), ...serviceAccountView(row) },
+        config: { ...(row.config as DriveConfig), skip: skipOf(row.config), ...serviceAccountView(row) },
         agent: null,
       };
     }
@@ -162,10 +163,11 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
     }
     if (row.kind === "notion") {
       const token = decryptOrNull(row.secrets.token);
+      const { videos, fileTypes } = skipOf(row.config);
       return {
         ...base,
         kind: "notion",
-        config: { tokenHint: token ? secretHint(token) : null },
+        config: { skip: { videos, fileTypes }, tokenHint: token ? secretHint(token) : null },
         agent: null,
       };
     }
@@ -185,6 +187,7 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         kind: "s3_bucket",
         config: {
           ...(row.config as S3BucketConfig),
+          skip: skipOf(row.config),
           secretAccessKeyHint: secret ? secretHint(secret) : null,
         },
         agent: null,
@@ -317,6 +320,7 @@ function configOf(input: ParsedSourceInput): Record<string, unknown> {
   if (input.kind === "s3_bucket")
     return { ...input.config, endpoint: input.config.endpoint.replace(/\/+$/, "") };
   if (input.kind === "github") return { repositories: input.config.repositories };
+  if (input.kind === "notion") return { skip: input.config.skip };
   return {};
 }
 

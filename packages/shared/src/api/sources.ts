@@ -81,6 +81,97 @@ const serviceAccountViewShape = {
   serviceAccountClientId: z.string().nullable(),
 };
 
+/* ---------- Files to skip (Google Drive, S3 bucket, Notion) ---------- */
+
+/** The file types the "Skip video files" switch leaves out. */
+export const VIDEO_FILE_TYPES = [
+  "mp4",
+  "m4v",
+  "mov",
+  "avi",
+  "mkv",
+  "webm",
+  "wmv",
+  "flv",
+  "mpg",
+  "mpeg",
+  "m2v",
+  "mts",
+  "m2ts",
+  "3gp",
+  "3g2",
+  "mxf",
+  "ogv",
+  "vob",
+  "dv",
+  "braw",
+  "r3d",
+] as const;
+
+/** File types and folders a source skips, at most. */
+export const SKIP_MAX_ENTRIES = 50;
+
+/** A file type by its ending, lowercase without the dot: ".PSD" and "*.psd" become "psd". */
+const skipFileTypeSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .transform((value) => value.replace(/^\*?\./, ""))
+  .pipe(
+    z
+      .string()
+      .max(20, "At most 20 characters")
+      .regex(/^[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)*$/u, "Enter a file type such as psd or zip"),
+  );
+
+/** A folder by its name or a path of names ("Marketing/Raw footage"); spaces around a "/" go. */
+const skipFolderSchema = z
+  .string()
+  .transform((value) =>
+    value
+      .split("/")
+      .map((name) => name.trim())
+      .filter(Boolean)
+      .join("/"),
+  )
+  .pipe(
+    z
+      .string()
+      .min(1, "Enter a folder name")
+      .max(500, "At most 500 characters")
+      .refine((value) => value.split("/").every((name) => name !== "." && name !== ".."), {
+        message: "Enter folder names separated by /",
+      }),
+  );
+
+/**
+ * Files a source leaves out of its backups. Names compare without regard to
+ * case. A folder skips every folder of that name, wherever it is, with
+ * everything in it; a path ("Marketing/Raw footage") narrows it down.
+ */
+export const skipSchema = z.object({
+  /** Skip video files (VIDEO_FILE_TYPES). */
+  videos: z.boolean().default(false),
+  fileTypes: z
+    .array(skipFileTypeSchema)
+    .max(SKIP_MAX_ENTRIES, `At most ${SKIP_MAX_ENTRIES} file types`)
+    .default([]),
+  folders: z.array(skipFolderSchema).max(SKIP_MAX_ENTRIES, `At most ${SKIP_MAX_ENTRIES} folders`).default([]),
+  /** Skip files larger than this, in bytes; null: files of any size. */
+  largerThan: z
+    .number({ error: "Enter a size, such as 2" })
+    .int()
+    .positive("Enter a size above 0")
+    .max(Number.MAX_SAFE_INTEGER, "Enter a smaller size")
+    .nullable()
+    .default(null),
+});
+export type Skip = z.output<typeof skipSchema>;
+
+/** Notion tells a file's size only by downloading it, and its files are in no folders. */
+export const notionSkipSchema = skipSchema.pick({ videos: true, fileTypes: true });
+export type NotionSkip = z.output<typeof notionSkipSchema>;
+
 /* ---------- Google Drive ---------- */
 
 export const driveFolderSchema = z.object({
@@ -116,6 +207,7 @@ export const driveConfigSchema = z.object({
   /** The Workspace user the service account acts as; must see the drive or folders. */
   subject: z.email("Enter the email address of a Workspace user"),
   scope: driveScopeSchema,
+  skip: skipSchema.prefault({}),
 });
 export type DriveConfig = z.infer<typeof driveConfigSchema>;
 
@@ -179,6 +271,7 @@ export const s3BucketConfigSchema = z.object({
   /** Only this folder of the bucket; empty: the whole bucket. */
   prefix: s3PrefixSchema,
   accessKeyId: s3AccessKeyIdSchema,
+  skip: skipSchema.prefault({}),
 });
 export type S3BucketConfig = z.infer<typeof s3BucketConfigSchema>;
 
@@ -253,10 +346,11 @@ export const hubspotConfigViewSchema = hubspotConfigSchema.extend({
 /* ---------- Notion ---------- */
 
 /**
- * Nothing to set: Notion's API has no choice of teamspaces. The integration
- * sees the pages it is connected to, and their children.
+ * Notion's API has no choice of teamspaces: the integration sees the pages
+ * it is connected to, and their children. Only the files Notion hosts can be
+ * skipped, by type.
  */
-export const notionConfigSchema = z.object({});
+export const notionConfigSchema = z.object({ skip: notionSkipSchema.prefault({}) });
 export type NotionConfig = z.infer<typeof notionConfigSchema>;
 
 /** The internal integration's secret (ntn_…), with read access to content only. */
@@ -382,7 +476,7 @@ export const sourceInputSchema = z.discriminatedUnion("kind", [
   z.object({
     ...inputBase,
     kind: z.literal("notion"),
-    config: notionConfigSchema.default({}),
+    config: notionConfigSchema.prefault({}),
     secrets: notionSecretsInputSchema.default({}),
   }),
 ]);
@@ -407,6 +501,11 @@ export const sourceTestSchema = z.object({
   bytes: z.number().nullable(),
   /** Free space in the data volume for downloads (Google Drive, S3 bucket, GitHub, Gmail), in bytes. */
   freeBytes: z.number().nullable(),
+  /**
+   * Files the source's settings skip, left out of `items` and `bytes`; only
+   * when it has such settings and could count (Google Drive, S3 bucket).
+   */
+  skipped: z.object({ items: z.number(), bytes: z.number() }).optional(),
 });
 export type SourceTest = z.infer<typeof sourceTestSchema>;
 

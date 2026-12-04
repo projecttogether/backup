@@ -68,6 +68,7 @@ describe("source page", () => {
           items: 1234,
           bytes: 5 * 1024 ** 3,
           freeBytes: 80 * 1024 ** 3,
+          skipped: { items: 12, bytes: 40 * 1024 ** 3 },
         },
       },
     });
@@ -80,15 +81,23 @@ describe("source page", () => {
     expect(alert).toHaveTextContent("Items found: 1,234");
     expect(alert).toHaveTextContent("Size: 5 GB");
     expect(alert).toHaveTextContent("Free space for downloads: 80 GB");
+    expect(alert).toHaveTextContent("Skipped by the settings: 12 files, 40 GB");
+    expect(screen.getByText("None: every file is backed up")).toBeVisible();
   });
 
   it("pauses with the current settings and without secrets", async () => {
-    const fetch = stubSource(driveSource(), {
+    const skip = { videos: true, fileTypes: ["psd"], folders: ["Raw footage"], largerThan: 5 * 1024 ** 3 };
+    const fetch = stubSource(driveSource({ config: { ...driveSource().config, skip } as never }), {
       [`PUT /sources/${IDS.drive}`]: { body: driveSource({ enabled: false, status: "paused" }) },
     });
     const user = userEvent.setup();
     renderPage(<SourcePage id={IDS.drive} />);
-    await user.click(await screen.findByRole("button", { name: "Pause" }));
+    // The overview says what the source skips.
+    expect(await screen.findByText("Video files")).toBeVisible();
+    expect(screen.getByText("File types: psd")).toBeVisible();
+    expect(screen.getByText("Folders: Raw footage")).toBeVisible();
+    expect(screen.getByText("Files larger than 5 GB")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.drive}`)).toHaveLength(1));
     expect(requests(fetch, `PUT /sources/${IDS.drive}`)[0]!.body).toEqual({
       kind: "google_drive",
@@ -99,6 +108,7 @@ describe("source page", () => {
       config: {
         subject: "backup@example.org",
         scope: { type: "shared_drive", driveId: "0AbCdEfGhIjKlMnOp" },
+        skip,
       },
     });
     expect(await screen.findByRole("button", { name: "Resume" })).toBeVisible();

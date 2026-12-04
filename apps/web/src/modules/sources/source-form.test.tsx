@@ -18,6 +18,9 @@ import { EditSourcePage, NewSourcePage } from "./source-form-page";
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The settings of a source that skips no files. */
+const NO_SKIP = { videos: false, fileTypes: [], folders: [], largerThan: null };
+
 const TOKEN = "bkp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
 /** A pasted key's private key, cut short. */
 const PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
@@ -207,6 +210,7 @@ describe("source form", () => {
           { id: "1ZyXwVuTsRqPoNm", label: "Contracts" },
         ],
       },
+      skip: NO_SKIP,
     });
     const pasted = (body.secrets as { serviceAccountKey: string }).serviceAccountKey;
     expect(pasted).not.toContain("\n");
@@ -245,6 +249,7 @@ describe("source form", () => {
     expect(body.config).toEqual({
       subject: "backup@example.org",
       scope: { type: "shared_drive", driveId: "0AbCdEfGhIjKlMnOp" },
+      skip: NO_SKIP,
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.drive}`));
   });
@@ -263,7 +268,11 @@ describe("source form", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.drive}`)).toHaveLength(1));
     const body = requests(fetch, `PUT /sources/${IDS.drive}`)[0]!.body as Record<string, unknown>;
-    expect(body.config).toEqual({ subject: "backup@example.org", scope: { type: "all_shared_drives" } });
+    expect(body.config).toEqual({
+      subject: "backup@example.org",
+      scope: { type: "all_shared_drives" },
+      skip: NO_SKIP,
+    });
   });
 
   it("asks for the Personio settings, with a write-only secret", async () => {
@@ -311,7 +320,7 @@ describe("source form", () => {
       enabled: true,
       schedule: { type: "daily", time: "02:00" },
       retention: { last: 0, hourly: 0, daily: 14, weekly: 8, monthly: 12, yearly: 0 },
-      config: {},
+      config: { skip: { videos: false, fileTypes: [] } },
       secrets: { token: "ntn_example" },
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.notion}`));
@@ -363,6 +372,93 @@ describe("source form", () => {
       secrets: { secretAccessKey: "media-secret" },
     });
     await waitFor(() => expect(router.state.location.pathname).toBe(`/sources/${IDS.s3}`));
+  });
+
+  it("skips video files, file types, folders and large files, with errors at the fields", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.s3}`]: { body: s3Source() },
+      [`PUT /sources/${IDS.s3}`]: {
+        status: 400,
+        body: {
+          error: {
+            code: "validation_error",
+            message: "Check the highlighted fields.",
+            fields: { "config.skip.folders.1": "At most 500 characters" },
+          },
+        },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.s3} />);
+    await user.click(await screen.findByRole("switch", { name: "Skip video files" }));
+    await user.type(screen.getByLabelText("Skip these file types"), ".PSD, iso");
+    await user.type(screen.getByLabelText("Skip these folders"), "Raw footage{Enter}Marketing/Archive");
+    await user.type(screen.getByLabelText("Skip files larger than"), "1,5");
+    expect(screen.getByRole("combobox", { name: "Unit" })).toHaveValue("GB");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.s3}`)).toHaveLength(1));
+    const body = requests(fetch, `PUT /sources/${IDS.s3}`)[0]!.body as { config: Record<string, unknown> };
+    expect(body.config.skip).toEqual({
+      videos: true,
+      // The server makes ".PSD" psd.
+      fileTypes: [".PSD", "iso"],
+      folders: ["Raw footage", "Marketing/Archive"],
+      largerThan: 1.5 * 1024 ** 3,
+    });
+    // The server's message names the folder it is about.
+    expect(await screen.findByText("Marketing/Archive: At most 500 characters")).toBeVisible();
+    expect(screen.getByLabelText("Skip these folders")).toHaveAttribute("aria-invalid", "true");
+
+    // A size that is no number is caught before sending.
+    await user.clear(screen.getByLabelText("Skip files larger than"));
+    await user.type(screen.getByLabelText("Skip files larger than"), "lots");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Enter a size, such as 2")).toBeVisible();
+    expect(requests(fetch, `PUT /sources/${IDS.s3}`)).toHaveLength(1);
+  });
+
+  it("shows the stored files to skip, and saves the same size limit again", async () => {
+    // 1,100 MB is no whole number of GB with two decimals: it stays in MB.
+    const skip = { videos: true, fileTypes: ["psd"], folders: ["Raw footage"], largerThan: 1100 * 1024 ** 2 };
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.drive}`]: {
+        body: driveSource({ config: { ...driveSource().config, skip } as never }),
+      },
+      [`PUT /sources/${IDS.drive}`]: { body: driveSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.drive} />);
+    expect(await screen.findByRole("switch", { name: "Skip video files" })).toBeChecked();
+    expect(screen.getByLabelText("Skip these file types")).toHaveValue("psd");
+    expect(screen.getByLabelText("Skip these folders")).toHaveValue("Raw footage");
+    expect(screen.getByLabelText("Skip files larger than")).toHaveValue("1100");
+    expect(screen.getByRole("combobox", { name: "Unit" })).toHaveValue("MB");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.drive}`)).toHaveLength(1));
+    expect(
+      (requests(fetch, `PUT /sources/${IDS.drive}`)[0]!.body as { config: { skip: unknown } }).config.skip,
+    ).toEqual(skip);
+  });
+
+  it("skips Notion's files only by type: pages always stay", async () => {
+    const fetch = stubApi({
+      "GET /target": { body: target() },
+      [`GET /sources/${IDS.notion}`]: { body: notionSource() },
+      [`PUT /sources/${IDS.notion}`]: { body: notionSource() },
+    });
+    const user = userEvent.setup();
+    renderPage(<EditSourcePage id={IDS.notion} />);
+    expect(await screen.findByText(/Pages and databases are always backed up/)).toBeVisible();
+    expect(screen.queryByLabelText("Skip these folders")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Skip files larger than")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Skip video files" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, `PUT /sources/${IDS.notion}`)).toHaveLength(1));
+    expect(requests(fetch, `PUT /sources/${IDS.notion}`)[0]!.body).toMatchObject({
+      config: { skip: { videos: true, fileTypes: [] } },
+    });
   });
 
   it("asks for the GitHub repositories, one per line, and a write-only token", async () => {

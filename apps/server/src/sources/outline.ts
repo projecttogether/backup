@@ -27,14 +27,16 @@ import {
   type BackupResult,
   type Repository,
 } from "../restic/restic";
+import { sizeText, type SkipRules } from "./skip";
 
 /*
  * The local copy of a Google Drive, S3 bucket, Personio, Gmail or Notion
  * source is an outline: every file of its last snapshot is there with its
  * size and time, but without its content (an empty, sparse file). Each run:
  *
- *   1. lists the source, and compares it with the manifest: the files of the
- *      last snapshot (the parent), each with its version, size and time;
+ *   1. lists the source, leaves out the files its settings skip, and
+ *      compares the rest with the manifest: the files of the last snapshot
+ *      (the parent), each with its version, size and time;
  *   2. downloads only what is new or changed, in parts that fit the data
  *      volume;
  *   3. backs up the copy with restic against the parent: restic takes each
@@ -101,6 +103,11 @@ export type OutlineSource = {
   /** Removes what `list` set aside for `fetch`; called once the backup ends, also when it failed. */
   close?(): Promise<void>;
   /**
+   * Files and folders the source's settings skip: never downloaded, and gone
+   * from the copy, so the next snapshot no longer holds them.
+   */
+  skip?: SkipRules | null;
+  /**
    * Parts take the downloads in the listing's order, not sorted by path: a
    * source that lists its items taking turns (Gmail's mailboxes) gets every
    * part from all of them.
@@ -142,16 +149,22 @@ export async function freeBytes(directory: string): Promise<number | null> {
   }
 }
 
+/** A name without the characters some file systems refuse, of any length. */
+export function cleanName(label: string): string {
+  return (
+    label
+      // eslint-disable-next-line no-control-regex -- control characters are what this removes
+      .replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[.\s]+/, "")
+  );
+}
+
 /** A folder name safe on every file system. */
 export function folderName(label: string): string {
-  const cleaned = label
-    // eslint-disable-next-line no-control-regex -- control characters are what this removes
-    .replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^[.\s]+/, "");
   // At most 100 characters and 200 bytes: a name in the copy holds 255 bytes, with room for " 2".
   let name = "";
-  for (const char of cleaned) {
+  for (const char of cleanName(label)) {
     if (name.length + char.length > 100 || Buffer.byteLength(name + char) > 200) break;
     name += char;
   }
@@ -462,13 +475,23 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
   signal.throwIfAborted();
   const warnings = [...(listing.warnings ?? [])];
   const errors = [...(listing.errors ?? [])];
-  const keep = listing.keep ?? (() => false);
+  const skip = options.source.skip ?? null;
+  // A file the settings skip goes, also when its listing failed (its size is then unknown).
+  const keep = (item: string) => (listing.keep?.(item) ?? false) && !skip?.file(item, null);
 
   // What the source holds now, by path.
   const items = new Map<string, OutlineItem>();
   let duplicates = 0;
   let unusual = 0;
+  let skipped = 0;
+  // Their size, when each one's is known (Notion's files have none before downloading).
+  let skippedBytes: number | null = 0;
   for (const item of listing.items) {
+    if (skip?.file(item.path, item.size)) {
+      skipped += 1;
+      skippedBytes = item.size === null || skippedBytes === null ? null : skippedBytes + item.size;
+      continue;
+    }
     if (!isSafePath(item.path)) {
       unusual += 1;
       if (unusual <= 20) errors.push(`${item.path}: skipped, a name the copy cannot hold`);
@@ -481,12 +504,16 @@ async function backupThroughOutline(options: BackupOptions): Promise<OutlineResu
   if (duplicates > 0) {
     warnings.push(`${duplicates} item(s) skipped: another item has the same name; rename them in the source`);
   }
+  if (skipped > 0) {
+    const size = skippedBytes === null ? "" : `, ${sizeText(skippedBytes)}`;
+    await log(`Skipped ${skipped} file(s)${size}, as the source's settings say`);
+  }
 
   // The copy as it is: files that are neither listed nor kept go (removed in the source, or left over).
   const local = new Map<string, LocalFile>();
   const wanted = new Set<string>();
   for (const directory of listing.directories ?? []) {
-    if (!isSafePath(directory)) continue;
+    if (!isSafePath(directory) || skip?.folder(directory)) continue;
     const parts = directory.split("/");
     for (let index = 1; index <= parts.length; index += 1) wanted.add(parts.slice(0, index).join("/"));
   }

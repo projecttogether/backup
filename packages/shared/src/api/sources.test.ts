@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { githubConfigSchema } from "./sources";
+import { driveConfigSchema, githubConfigSchema, notionConfigSchema } from "./sources";
 
 describe("the GitHub source's repositories", () => {
   it("takes owner/name or a pasted address, each repository once", () => {
@@ -30,5 +30,56 @@ describe("the GitHub source's repositories", () => {
     expect(githubConfigSchema.safeParse({ repositories: [] }).error!.issues[0]!.message).toBe(
       "Add at least one repository",
     );
+  });
+});
+
+describe("the files a source skips", () => {
+  const drive = { subject: "backup@example.org", scope: { type: "all_shared_drives" } };
+
+  it("takes file types and folders as people type them", () => {
+    expect(
+      driveConfigSchema.parse({
+        ...drive,
+        skip: {
+          videos: true,
+          fileTypes: [" .PSD ", "*.Iso", "tar.gz"],
+          folders: [" / Marketing / Raw footage /", "Archive"],
+          largerThan: 1024,
+        },
+      }).skip,
+    ).toEqual({
+      videos: true,
+      fileTypes: ["psd", "iso", "tar.gz"],
+      folders: ["Marketing/Raw footage", "Archive"],
+      largerThan: 1024,
+    });
+  });
+
+  it("skips nothing unless told, also for a source saved before", () => {
+    expect(driveConfigSchema.parse(drive).skip).toEqual({
+      videos: false,
+      fileTypes: [],
+      folders: [],
+      largerThan: null,
+    });
+    expect(notionConfigSchema.parse({})).toEqual({ skip: { videos: false, fileTypes: [] } });
+  });
+
+  it("refuses what is no file type, folder or size", () => {
+    for (const skip of [
+      { fileTypes: ["a/b"] },
+      { fileTypes: ["*"] },
+      { fileTypes: ["x".repeat(21)] },
+      { folders: ["/"] },
+      { folders: ["a/../b"] },
+      { largerThan: 0 },
+      { largerThan: Number.NaN },
+      { largerThan: 1.5 },
+    ]) {
+      expect(driveConfigSchema.safeParse({ ...drive, skip }).success, JSON.stringify(skip)).toBe(false);
+    }
+    expect(
+      driveConfigSchema.safeParse({ ...drive, skip: { largerThan: Number.NaN } }).error!.issues[0]!.message,
+    ).toBe("Enter a size, such as 2");
   });
 });

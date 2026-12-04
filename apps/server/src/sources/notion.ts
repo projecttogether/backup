@@ -9,6 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { SourceTest } from "@backup/shared/api/sources";
 import * as Sentry from "@sentry/node";
 import {
+  cleanName,
   folderName,
   outlineStateDir,
   type FetchFailure,
@@ -16,6 +17,7 @@ import {
   type OutlineSource,
 } from "./outline";
 import { sourceSecret, type SourceRow } from "./service";
+import { skipOf, skipRules } from "./skip";
 
 /*
  * Notion: the pages and databases an internal integration is connected to.
@@ -501,10 +503,25 @@ function childrenOf(blocks: NotionObject[], into: Children = { pages: [], databa
   return into;
 }
 
-/** The file's name in the page's `files/` folder: its key, then its own name, safe for any file system. */
+/**
+ * The file's name in the page's `files/` folder: its key, then its own name,
+ * safe for any file system. A long name is cut short before "…" and its
+ * ending (".mp4", ".tar.gz": any file type to skip may name it); "…" keeps
+ * the cut from making another type ("a.tar" and ".gz").
+ */
 export function fileName(file: Pick<HostedFile, "key" | "name">): string {
+  const whole = cleanName(file.name).trim();
   let name = folderName(file.name) || "file";
   while (Buffer.byteLength(name) > 150) name = name.slice(0, -1);
+  // The longest ending a file type can be (up to 20 characters after the dot), as the types compare
+  // it: composed and in lowercase, which stays the same after the cut (a final "Σ" would not).
+  const ending = /(?:\.[\p{L}\p{N}_-]+)+$/u.exec(whole.normalize("NFC").toLowerCase().slice(-21))?.[0];
+  if (ending && name !== whole) {
+    const stem = Array.from(name);
+    const cut = () => `${stem.join("").trimEnd()}…${ending}`;
+    while (cut().length > 100 || Buffer.byteLength(cut()) > 150) stem.pop();
+    name = cut();
+  }
   return `${file.key}-${name}`;
 }
 
@@ -714,6 +731,8 @@ export function notionOutline(
 
   return {
     unknownSize: 5_000_000,
+    // Only the files Notion hosts, by type: the pages and databases always stay.
+    skip: skipRules(skipOf(source.config), (item) => /^pages\/[^/]+\/files\/[^/]+$/.test(item)),
 
     async list(previous) {
       await rm(spool, { recursive: true, force: true });

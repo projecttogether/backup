@@ -162,6 +162,79 @@ describe("sources", () => {
     expect(kindChange.status).toBe(422);
   });
 
+  it("saves the files a source skips, and reads none for a source saved before", async () => {
+    const admin = await createUser();
+    const skip = {
+      videos: true,
+      fileTypes: [".PSD"],
+      folders: ["Marketing / Raw footage"],
+      largerThan: 1024,
+    };
+    const s3 = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: {
+        kind: "s3_bucket",
+        name: "Media",
+        schedule,
+        retention: DEFAULT_RETENTION,
+        config: {
+          endpoint: "https://s3.example.org",
+          region: "",
+          bucket: "media",
+          prefix: "",
+          accessKeyId: "MEDIAREAD",
+          skip,
+        },
+        secrets: { secretAccessKey: "media-secret" },
+      },
+    });
+    expect(s3.status).toBe(201);
+    expect(s3.body.source.config.skip).toEqual({
+      videos: true,
+      fileTypes: ["psd"],
+      folders: ["Marketing/Raw footage"],
+      largerThan: 1024,
+    });
+    const badFolder = await request("PUT", `/api/v1/sources/${s3.body.source.id}`, {
+      userId: admin.id,
+      body: { ...s3.body.source, config: { ...s3.body.source.config, skip: { folders: ["ok", "a/../b"] } } },
+    });
+    expect(badFolder.status).toBe(422);
+    expect(badFolder.body.error.fields).toHaveProperty(["config.skip.folders.1"]);
+
+    const notion = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: {
+        kind: "notion",
+        name: "Wiki",
+        schedule,
+        retention: DEFAULT_RETENTION,
+        config: { skip: { videos: true, fileTypes: ["zip"] } },
+        secrets: { token: "ntn_example_1234" },
+      },
+    });
+    expect(notion.body.source.config).toEqual({
+      skip: { videos: true, fileTypes: ["zip"] },
+      tokenHint: "…1234",
+    });
+
+    // Rows the previous version saved have no settings for it: they skip nothing.
+    await getDb().update(sources).set({ config: {} }).where(eq(sources.id, notion.body.source.id));
+    const { skip: _, ...before } = s3.body.source.config as Record<string, unknown>;
+    await getDb().update(sources).set({ config: before }).where(eq(sources.id, s3.body.source.id));
+    const list = await request("GET", "/api/v1/sources", { userId: admin.id });
+    const byName = Object.fromEntries(
+      (list.body.items as { name: string; config: { skip: unknown } }[]).map((item) => [item.name, item]),
+    );
+    expect(byName.Wiki!.config.skip).toEqual({ videos: false, fileTypes: [] });
+    expect(byName.Media!.config.skip).toEqual({
+      videos: false,
+      fileTypes: [],
+      folders: [],
+      largerThan: null,
+    });
+  });
+
   it("replaces an agent token: the old one stops working", async () => {
     const admin = await createUser();
     const created = await request("POST", "/api/v1/sources", {
