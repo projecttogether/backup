@@ -67,10 +67,18 @@ router.get("/dashboard", async (c) => {
       link: "/settings/target",
     });
   }
-  if (!notifications.email.enabled && !notifications.heartbeatUrlHint) {
+  const slack = notifications.slackAvailable && notifications.slackId !== "";
+  if (!notifications.email.enabled && !slack && !notifications.heartbeatUrlHint) {
     attention.push({
       level: "warning",
-      message: "Nobody hears about failed backups: set up email alerts or a heartbeat.",
+      message: "Nobody hears about failed backups: set up email or Slack alerts, or a heartbeat.",
+      link: "/settings/notifications",
+    });
+  }
+  if (notifications.slackId && !notifications.slackAvailable) {
+    attention.push({
+      level: "warning",
+      message: "Slack alerts are off: this server has no Slack bot token (SLACK_BOT_TOKEN).",
       link: "/settings/notifications",
     });
   }

@@ -35,7 +35,7 @@ describe("notifications page", () => {
     await user.selectOptions(screen.getByLabelText("Security"), "tls");
     await user.clear(screen.getByLabelText("Port"));
     await user.type(screen.getByLabelText("Port"), "465");
-    await user.click(screen.getByRole("switch", { name: "Also email when a source is back to normal" }));
+    await user.click(screen.getByRole("switch", { name: "Also alert when a source is back to normal" }));
     expect(screen.getByText("Save your changes first: tests use the saved settings.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(requests(fetch, "PUT /notifications")).toHaveLength(1));
@@ -49,8 +49,46 @@ describe("notifications page", () => {
         from: "backups@example.org",
         recipients: ["it@example.org", "ceo@example.org"],
       },
+      slackId: "",
       notifyRecovery: false,
     });
+  });
+
+  it("saves only a Slack ID and sends a test message", async () => {
+    const slack = { ...saved, slackAvailable: true };
+    const fetch = stubApi({
+      "GET /notifications": { body: slack },
+      "PUT /notifications": { body: { ...slack, slackId: "C0123456789" } },
+      "POST /notifications/test-slack": {
+        body: { ok: false, message: "Invite the Slack app to the channel first" },
+      },
+    });
+    const user = userEvent.setup();
+    renderPage(<NotificationsPage />);
+    const test = await screen.findByRole("button", { name: "Send test message" });
+    expect(test).toBeDisabled();
+    expect(screen.queryByText(/SLACK_BOT_TOKEN/)).toBeNull();
+    await user.type(screen.getByLabelText("Slack ID"), " C0123456789 ");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(requests(fetch, "PUT /notifications")).toHaveLength(1));
+    expect(requests(fetch, "PUT /notifications")[0]!.body).toMatchObject({ slackId: "C0123456789" });
+    await waitFor(() => expect(test).toBeEnabled());
+    await user.click(test);
+    expect(await screen.findByText("Invite the Slack app to the channel first")).toBeVisible();
+  });
+
+  it("says when the server has no Slack app, and checks the Slack ID", async () => {
+    const fetch = stubApi({ "GET /notifications": { body: { ...saved, slackId: "C0123456789" } } });
+    const user = userEvent.setup();
+    renderPage(<NotificationsPage />);
+    expect(await screen.findByText(/sets SLACK_BOT_TOKEN/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send test message" })).toBeDisabled();
+    await user.clear(screen.getByLabelText("Slack ID"));
+    await user.type(screen.getByLabelText("Slack ID"), "#backups");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Enter a Slack channel or member ID, e.g. C0123456789")).toBeVisible();
+    expect(screen.getByLabelText("Slack ID")).toHaveAttribute("aria-invalid", "true");
+    expect(requests(fetch, "PUT /notifications")).toHaveLength(0);
   });
 
   it("replaces or removes the stored heartbeat URL", async () => {

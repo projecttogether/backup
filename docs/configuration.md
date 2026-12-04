@@ -48,6 +48,16 @@ refused. This is checked at every sign-in.
 | `AUDIT_LOG_DAYS`                                                 | `730`           | Audit log entries older than this are deleted. `0` keeps them all.                                                                                                                                                            |
 | `RESTIC_BINARY`, `RCLONE_BINARY`, `GIT_BINARY`, `PG_DUMP_BINARY` | the image's     | The programs, for development outside the image.                                                                                                                                                                              |
 
+## Alerts
+
+The email settings and the heartbeat URL are set in the app (**Settings →
+Notifications**). Slack needs one value here, so that admins only enter a
+Slack ID.
+
+| Variable          | Default | Meaning                                                                                                                                                                                                         |
+| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SLACK_BOT_TOKEN` |         | The bot token (`xoxb-…`) of a Slack app with the scope `chat:write`: alerts go to the channel or member ID saved under **Settings → Notifications** ([Slack](deployment.md#slack)). No Slack alerts when unset. |
+
 ## Processes and server
 
 | Variable                             | Default                         | Meaning                                                                                                                                                                |

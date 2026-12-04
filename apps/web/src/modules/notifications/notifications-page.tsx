@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { CircleCheck, CircleX, HeartPulse, Mail } from "lucide-react";
+import { CircleCheck, CircleX, HeartPulse, Info, Mail, MessageSquare } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,7 +24,13 @@ import { When } from "@/components/when";
 import { useT } from "@/i18n";
 import { ApiError, errorMessage } from "@/lib/api";
 import { errorAt, otherErrors, serverFieldErrors, validate, type FieldErrors } from "@/lib/form";
-import { notificationsQuery, useSaveNotifications, useTestEmail, useTestHeartbeat } from "./api";
+import {
+  notificationsQuery,
+  useSaveNotifications,
+  useTestEmail,
+  useTestHeartbeat,
+  useTestSlack,
+} from "./api";
 import { messages } from "./messages";
 
 type Security = Notifications["email"]["security"];
@@ -39,6 +45,7 @@ type Values = {
   from: string;
   recipients: string;
   heartbeatUrl: SecretValue;
+  slackId: string;
   notifyRecovery: boolean;
 };
 
@@ -53,6 +60,7 @@ function valuesOf(saved: Notifications): Values {
     from: saved.email.from,
     recipients: saved.email.recipients.join("\n"),
     heartbeatUrl: initialSecret(saved.heartbeatUrlHint !== null),
+    slackId: saved.slackId,
     notifyRecovery: saved.notifyRecovery,
   };
 }
@@ -73,12 +81,13 @@ function inputOf(values: Values): NotificationsInput {
         .filter(Boolean),
     },
     heartbeatUrl: secretPayload(values.heartbeatUrl),
+    slackId: values.slackId.trim(),
     notifyRecovery: values.notifyRecovery,
   };
 }
 
 const SHOWN =
-  /^(email\.(enabled|host|port|security|username|password|from|recipients(\..+)?)|heartbeatUrl|notifyRecovery)$/;
+  /^(email\.(enabled|host|port|security|username|password|from|recipients(\..+)?)|heartbeatUrl|slackId|notifyRecovery)$/;
 
 function Result({ result }: { result: TestResult | null }) {
   if (!result) return null;
@@ -94,11 +103,13 @@ function NotificationsForm({ saved }: { saved: Notifications }) {
   const t = useT(messages);
   const save = useSaveNotifications();
   const testEmail = useTestEmail();
+  const testSlack = useTestSlack();
   const testHeartbeat = useTestHeartbeat();
   const [values, setValues] = useState(() => valuesOf(saved));
   const [baseline, setBaseline] = useState(() => JSON.stringify(inputOf(valuesOf(saved))));
   const [checked, setChecked] = useState<FieldErrors>({});
   const [emailResult, setEmailResult] = useState<TestResult | null>(null);
+  const [slackResult, setSlackResult] = useState<TestResult | null>(null);
   const [heartbeatResult, setHeartbeatResult] = useState<TestResult | null>(null);
   const errors = { ...serverFieldErrors(save.error), ...checked };
   const dirty = JSON.stringify(inputOf(values)) !== baseline;
@@ -260,6 +271,50 @@ function NotificationsForm({ saved }: { saved: Notifications }) {
               </Button>
             </div>
             <Result result={emailResult} />
+          </div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <h2 className="flex items-center gap-2">
+              <MessageSquare className="size-4" aria-hidden />
+              {t("slackTitle")}
+            </h2>
+          </CardTitle>
+          <CardDescription>{t("slackDescription")}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-6">
+          {saved.slackAvailable ? null : (
+            <Alert role="status">
+              <Info />
+              <AlertDescription>{t("slackUnavailable")}</AlertDescription>
+            </Alert>
+          )}
+          <TextField
+            id="slack-id"
+            label={t("slackId")}
+            hint={t("slackIdHint")}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="C0123456789"
+            value={values.slackId}
+            onChange={set("slackId")}
+            error={errors["slackId"]}
+          />
+          <div className="grid gap-3">
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={testSlack.isPending || !saved.slackAvailable || saved.slackId === ""}
+                onClick={() => runTest(testSlack, setSlackResult)}
+              >
+                {testSlack.isPending ? <Spinner /> : <MessageSquare />}
+                {t("testSlack")}
+              </Button>
+            </div>
+            <Result result={slackResult} />
           </div>
         </CardContent>
       </Card>

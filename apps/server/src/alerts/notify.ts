@@ -20,12 +20,14 @@ import { isOperator, type Actor } from "../auth/principal";
 import { latestRun } from "../runs/service";
 import { listSourceRows, sourceProblems, sourceViews } from "../sources/service";
 import { readTarget } from "../target/target";
+import { postSlackMessage, slackEscape } from "./slack";
 import { smtpReply } from "./smtp-reply";
 
 /*
- * Alerts: an email when a source's backup fails or is overdue (once per
- * problem) and, when wanted, when it is back to normal; the same for the
- * upkeep. The heartbeat URL is called every 15 minutes while all is well.
+ * Alerts: an email and a Slack message when a source's backup fails or is
+ * overdue (once per problem) and, when wanted, when it is back to normal; the
+ * same for the upkeep. The heartbeat URL is called every 15 minutes while all
+ * is well.
  */
 
 export const NOTIFICATIONS_KEY = "notifications";
@@ -37,6 +39,8 @@ type StoredNotifications = {
   email: Omit<Notifications["email"], "passwordHint"> & { password: string | null };
   /** Encrypted, or as 0.1.4 stored it until `sealHeartbeatUrl` ran; "" without one. */
   heartbeatUrl: string;
+  /** The Slack channel or member ID; missing in what versions before Slack alerts stored. */
+  slackId?: string;
   notifyRecovery: boolean;
 };
 type HeartbeatState = { at: string; ok: boolean; message: string | null };
@@ -44,7 +48,7 @@ type HeartbeatState = { at: string; ok: boolean; message: string | null };
 function unsaved(): StoredNotifications {
   const { email, notifyRecovery } = DEFAULT_NOTIFICATIONS;
   const { passwordHint: _hint, ...emailRest } = email;
-  return { email: { ...emailRest, password: null }, heartbeatUrl: "", notifyRecovery };
+  return { email: { ...emailRest, password: null }, heartbeatUrl: "", slackId: "", notifyRecovery };
 }
 
 async function stored(db: DbOrTx): Promise<StoredNotifications> {
@@ -74,7 +78,7 @@ export async function sealHeartbeatUrl(db: Db): Promise<void> {
 }
 
 export async function notificationsView(db: DbOrTx): Promise<Notifications> {
-  const { heartbeatUrl, notifyRecovery, ...value } = await stored(db);
+  const { heartbeatUrl, slackId, notifyRecovery, ...value } = await stored(db);
   const { password, ...email } = value.email;
   const url = heartbeatUrl ? URL.parse(readHeartbeatUrl(heartbeatUrl) ?? "") : null;
   let hint: string | null = null;
@@ -88,6 +92,8 @@ export async function notificationsView(db: DbOrTx): Promise<Notifications> {
   return {
     email: { ...email, passwordHint: hint },
     heartbeatUrlHint: heartbeatUrl ? (url ? `${url.origin}/…` : "…") : null,
+    slackId: slackId ?? "",
+    slackAvailable: Boolean(config().SLACK_BOT_TOKEN),
     notifyRecovery,
     heartbeat: await readSetting<HeartbeatState>(db, HEARTBEAT_STATE_KEY),
   };
@@ -109,6 +115,7 @@ export async function saveNotifications(
           : input.heartbeatUrl
             ? encryptSecret(input.heartbeatUrl)
             : "",
+      slackId: input.slackId ?? current.slackId ?? "",
       notifyRecovery: input.notifyRecovery,
       email: { ...email, password: password ? encryptSecret(password) : current.email.password },
     };
@@ -173,19 +180,57 @@ export async function sendMail(
   return true;
 }
 
+/** Who pressed a test button, for the test message. */
+function tester(actor: Actor): string {
+  return isOperator(actor) ? `The operator command (${actor.command})` : actor.email;
+}
+
 /** The test button: a mail to the recipients with the saved settings, even while email is off. */
 export async function sendTestEmail(db: DbOrTx, actor: Actor): Promise<TestResult> {
-  const who = isOperator(actor) ? `The operator command (${actor.command})` : actor.email;
   try {
     await sendMail(
       db,
       {
         subject: "Test email",
-        text: `${who} sent this test from the notification settings. Alerts about failed and overdue backups arrive the same way.`,
+        text: `${tester(actor)} sent this test from the notification settings. Alerts about failed and overdue backups arrive the same way.`,
       },
       { evenWhenOff: true },
     );
     return { ok: true, message: "Sent. Check the recipients' inboxes." };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : "Not sent" };
+  }
+}
+
+/** An alert as a Slack message: the subject in bold, then the text. */
+function slackText(mail: Mail): string {
+  return `*${slackEscape(`[${config().APP_NAME}] ${mail.subject}`)}*\n${slackEscape(mail.text)}`;
+}
+
+/**
+ * Posts an alert to the saved Slack ID; throws a readable error. False when
+ * Slack is off: the server has no bot token, or no Slack ID is saved.
+ */
+export async function sendSlack(db: DbOrTx, mail: Mail): Promise<boolean> {
+  const token = config().SLACK_BOT_TOKEN;
+  const { slackId } = await stored(db);
+  if (!token || !slackId) return false;
+  await postSlackMessage(token, slackId, slackText(mail));
+  return true;
+}
+
+/** The Slack test button: a message to the saved Slack ID. */
+export async function sendTestSlack(db: DbOrTx, actor: Actor): Promise<TestResult> {
+  if (!config().SLACK_BOT_TOKEN) {
+    return { ok: false, message: "This server has no Slack bot token: set SLACK_BOT_TOKEN" };
+  }
+  if (!(await stored(db)).slackId) return { ok: false, message: "Save a Slack ID first" };
+  try {
+    await sendSlack(db, {
+      subject: "Test message",
+      text: `${tester(actor)} sent this test from the notification settings. Alerts about failed and overdue backups arrive the same way.`,
+    });
+    return { ok: true, message: "Sent. Check Slack." };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : "Not sent" };
   }
@@ -291,14 +336,22 @@ export async function checkAlerts(db: Db, now = new Date()) {
   }
 }
 
-/** Sends an alert; false when it was not sent (it is tried again at the next check). */
+/**
+ * Sends an alert by email and to Slack. It counts as sent when one of them
+ * delivered it; false when none did (it is tried again at the next check).
+ */
 async function sendSafely(db: Db, mail: Mail): Promise<boolean> {
-  try {
-    return await sendMail(db, mail);
-  } catch (error) {
-    logger.warn({ err: error }, "alert email not sent");
-    return false;
-  }
+  const [email, slack] = await Promise.all([
+    sendMail(db, mail).catch((error: unknown) => {
+      logger.warn({ err: error }, "alert email not sent");
+      return false;
+    }),
+    sendSlack(db, mail).catch((error: unknown) => {
+      logger.warn({ err: error }, "Slack alert not sent");
+      return false;
+    }),
+  ]);
+  return email || slack;
 }
 
 /** Sends a source's alert and records it as sent; nothing is recorded when sending failed. */

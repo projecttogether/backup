@@ -101,6 +101,11 @@ const schema = z
     OIDC_REQUIRE_EMAIL_VERIFIED: flag(true),
     /** Sessions end this many hours after sign-in; using the app does not extend them. */
     SESSION_HOURS: withDefault(z.coerce.number().int().min(1).max(720), 12),
+    /**
+     * The bot token of a Slack app with the scope chat:write: alerts go to
+     * the Slack ID that admins save on the Notifications page. Off when unset.
+     */
+    SLACK_BOT_TOKEN: optional(z.string()),
     /** Days the audit log keeps entries; the worker deletes older ones. 0 keeps them all. */
     AUDIT_LOG_DAYS: withDefault(z.coerce.number().int().min(0).max(36_500), 730),
     /** Days the run history keeps finished runs; 0 keeps them all. */
