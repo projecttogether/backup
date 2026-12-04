@@ -11,13 +11,14 @@ import {
   listSnapshots,
   prune,
   repositoryStats,
+  repositoryUrl,
   SELF_TAG,
   sourceTag,
   type Repository,
 } from "../restic/restic";
 import { restoreLostPacks } from "../target/objects";
 import { openRepositoryBucket, REPOSITORY_KEY, testTarget, type RepositoryHealth } from "../target/target";
-import { clearListedSnapshots, missingSnapshotsProblem, recordListedSnapshots } from "./listed-snapshots";
+import { compareListedSnapshots, noteForgotten, recordListedSnapshots } from "./listed-snapshots";
 
 type RunRow = typeof runs.$inferSelect;
 
@@ -43,12 +44,9 @@ export async function forgetDeletedSources(db: DbOrTx, repository: Repository, s
   for (const request of requests.filter((item) => item.repository === repository.url)) {
     signal?.throwIfAborted();
     try {
-      const snapshots = await listSnapshots(repository, request.tag, signal);
-      await forgetSnapshots(
-        repository,
-        snapshots.map((item) => item.id),
-        signal,
-      );
+      const ids = (await listSnapshots(repository, request.tag, signal)).map((item) => item.id);
+      await noteForgotten(db, repository.url, ids);
+      await forgetSnapshots(repository, ids, signal);
       await updateSetting<ForgetRequest[]>(db, FORGET_KEY, (current) =>
         (current ?? []).filter((item) => item.tag !== request.tag || item.repository !== request.repository),
       );
@@ -81,10 +79,10 @@ function isSunday(now: Date) {
 /**
  * The repository's daily upkeep: each source's retention (and this app's
  * own), prune, an integrity check (on Sundays it also reads a share of the
- * data), the size, and the bucket's protection settings. Retention and prune
- * wait while the bucket leaves a known snapshot out of its listing
- * (`listed-snapshots.ts`); pack files the check finds missing are put back
- * from the bucket's earlier versions (`restoreLostPacks`).
+ * data), the size, and the bucket's protection settings. Prune (and the
+ * retention before it) waits while the bucket leaves a known snapshot out
+ * of its listing (`listed-snapshots.ts`); pack files the check finds
+ * missing are put back from the bucket's earlier versions (`restoreLostPacks`).
  */
 export async function runMaintenance(
   db: Db,
@@ -96,23 +94,31 @@ export async function runMaintenance(
   const problems: string[] = [];
   const warnings: string[] = [];
 
+  // The bucket as the run started, for putting lost packs back (an admin may move the target meanwhile).
+  const bucket = await openRepositoryBucket(db);
+
+  /** Lists the snapshots and compares them with the known ones; `problem` when prune must wait. */
+  const compare = async () => {
+    const at = new Date();
+    try {
+      const listed = await listSnapshots(repository, undefined, signal);
+      const { problem, warning } = await compareListedSnapshots(db, {
+        repositoryUrl: repository.url,
+        upkeepRunId: run.id,
+        listed,
+      });
+      if (warning && !warnings.includes(warning)) warnings.push(warning);
+      return { problem, listed, at };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { problem: `Prune was skipped: ${(error as Error).message}`, listed: null, at };
+    }
+  };
+
   await log("Checking that the bucket lists every snapshot");
-  let removalBlocked: string | null;
-  try {
-    removalBlocked = await missingSnapshotsProblem(
-      db,
-      repository.url,
-      await listSnapshots(repository, undefined, signal),
-    );
-  } catch (error) {
-    if (signal.aborted) throw error;
-    removalBlocked = `Retention and prune were skipped: ${(error as Error).message}`;
-  }
+  let hold = (await compare()).problem;
   let pruneProblem: string | null = null;
-  if (removalBlocked) {
-    problems.push(removalBlocked);
-  } else {
-    await clearListedSnapshots(db);
+  if (!hold) {
     problems.push(...(await forgetDeletedSources(db, repository, signal)));
     signal.throwIfAborted();
 
@@ -122,28 +128,28 @@ export async function runMaintenance(
     await log(`Applying retention to ${all.length} source(s) and this app's own backups`);
     for (const source of [...all, { id: null, name: "this app", retention: DEFAULT_RETENTION }]) {
       try {
-        await forgetByPolicy(repository, {
+        const forgotten = await forgetByPolicy(repository, {
           tag: source.id ? sourceTag(source.id) : SELF_TAG,
           retention: retentionOf(source.retention),
           signal,
         });
+        await noteForgotten(db, repository.url, forgotten);
       } catch (error) {
         problems.push(`Retention of ${source.name}: ${(error as Error).message}`);
       }
     }
     signal.throwIfAborted();
 
-    try {
-      const at = new Date();
-      await recordListedSnapshots(db, repository.url, at, await listSnapshots(repository, undefined, signal));
-    } catch (error) {
-      if (signal.aborted) throw error;
-      warnings.push(`The snapshots after the retention could not be listed: ${(error as Error).message}`);
+    // Again, right before prune: a snapshot may have dropped out of the listing meanwhile.
+    const after = await compare();
+    hold = after.problem;
+    if (!hold && after.listed) {
+      await recordListedSnapshots(db, repository.url, after.at, after.listed);
+      await log("Removing data no snapshot uses (prune)");
+      pruneProblem = await pruneOrProblem(repository, signal);
     }
-
-    await log("Removing data no snapshot uses (prune)");
-    pruneProblem = await pruneOrProblem(repository, signal);
   }
+  if (hold) problems.push(hold);
   signal.throwIfAborted();
 
   const readData = isSunday(new Date()) ? WEEKLY_READ_DATA : null;
@@ -157,11 +163,8 @@ export async function runMaintenance(
       `${check.missingPacks.length} data file(s) are missing: putting them back from the bucket's earlier versions`,
     );
     try {
-      const { restored, notFound } = await restoreLostPacks(
-        await openRepositoryBucket(db),
-        check.missingPacks,
-        signal,
-      );
+      if (repositoryUrl(bucket) !== repository.url) throw new Error("The target changed during the upkeep");
+      const { restored, notFound } = await restoreLostPacks(bucket, check.missingPacks, signal);
       if (notFound.length > 0) {
         problems.push(`${notFound.length} missing data file(s) have no earlier version in the bucket`);
       }

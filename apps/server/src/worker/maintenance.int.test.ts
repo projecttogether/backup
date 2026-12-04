@@ -3,10 +3,11 @@ import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { AwsClient } from "aws4fetch";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
 import { getDb } from "../db/client";
-import { runs } from "../db/schema";
+import { runs, settings } from "../db/schema";
 import { resetConfigForTests } from "../config";
 import { readSetting, writeSetting } from "../core/settings";
 import {
@@ -21,6 +22,7 @@ import { openRepository } from "../target/target";
 import { createUser, request, resetDatabase, setUpTarget, TEST_S3 } from "../test/helpers";
 import { executeNext } from "./execute";
 import { LISTED_SNAPSHOTS_KEY } from "./listed-snapshots";
+import { forgetDeletedSources, queueForget } from "./maintenance";
 
 vi.mock("../auth/resolve", () => import("../test/resolve-mock"));
 
@@ -64,6 +66,33 @@ async function list(repository: Repository, type: "packs" | "index" | "snapshots
 
 const RANDOM_DATA = ["sh", "-c", "head -c 300000 /dev/urandom"];
 
+/** Queues an upkeep and runs its backup of this app, whose snapshot the bucket then leaves out of its listing. */
+async function hideNextBackup(admin: { id: string }, prefix: string) {
+  const started = await request("POST", "/api/v1/maintenance/run", { userId: admin.id, body: {} });
+  expect(started.status).toBe(202);
+  expect(await executeNext(getDb())).toBe(true);
+  const [run] = await getDb()
+    .select()
+    .from(runs)
+    .where(eq(runs.kind, "self"))
+    .orderBy(desc(runs.queuedAt))
+    .limit(1);
+  expect(run!.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+  return { saved: run!.snapshotId!, show: await hide(`${prefix}/snapshots/${run!.snapshotId}`) };
+}
+
+/** Runs the queued upkeep. */
+async function finishUpkeep() {
+  expect(await executeNext(getDb())).toBe(true);
+  const [run] = await getDb()
+    .select()
+    .from(runs)
+    .where(eq(runs.kind, "maintenance"))
+    .orderBy(desc(runs.queuedAt))
+    .limit(1);
+  return run!;
+}
+
 async function runUpkeep(admin: { id: string }) {
   const started = await request("POST", "/api/v1/maintenance/run", { userId: admin.id, body: {} });
   expect(started.status).toBe(202);
@@ -73,7 +102,8 @@ async function runUpkeep(admin: { id: string }) {
   return done.find((run) => run.id === started.body.id)!;
 }
 
-describe("the upkeep", () => {
+// Several upkeeps per test, each with restic and S3 calls.
+describe("the upkeep", { timeout: 120_000 }, () => {
   beforeAll(async () => {
     // pg_dump's stand-in writes new data each time, so each backup of this app gets pack files of its own.
     const directory = await mkdtemp(path.join(os.tmpdir(), "backup-pgdump-"));
@@ -134,43 +164,25 @@ describe("the upkeep", () => {
     const admin = await createUser();
     const { prefix } = await setUpTarget(admin);
     const repository = await openRepository(getDb());
-    const first = await runUpkeep(admin);
-    expect(first.status).toBe("succeeded");
+    expect((await runUpkeep(admin)).status).toBe("succeeded");
     expect(
       (await readSetting<{ snapshots: unknown[] }>(getDb(), LISTED_SNAPSHOTS_KEY))?.snapshots,
     ).toHaveLength(1);
 
-    // A backup saves a snapshot that the bucket then leaves out of its listing.
-    await request("POST", "/api/v1/maintenance/run", { userId: admin.id, body: {} });
-    expect(await executeNext(getDb())).toBe(true);
-    const [saved] = await getDb()
-      .select()
-      .from(runs)
-      .where(eq(runs.kind, "self"))
-      .orderBy(runs.queuedAt)
-      .offset(1);
-    expect(saved!.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+    const { saved, show } = await hideNextBackup(admin, prefix);
     const packs = await list(repository, "packs");
-    const showSnapshot = await hide(`${prefix}/snapshots/${saved!.snapshotId}`);
-
-    expect(await executeNext(getDb())).toBe(true);
-    const [blocked] = await getDb()
-      .select()
-      .from(runs)
-      .where(eq(runs.kind, "maintenance"))
-      .orderBy(runs.queuedAt)
-      .offset(1);
-    expect(blocked!.status).toBe("failed");
-    expect(blocked!.error).toBe(
-      `The bucket does not list 1 snapshot(s) the app knows of: ${saved!.snapshotId!.slice(0, 8)} (this app). ` +
-        "Retention and prune were skipped, so that no data is removed; the next upkeep checks again",
+    const blocked = await finishUpkeep();
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toBe(
+      `The bucket does not list 1 snapshot(s) the app knows of: ${saved.slice(0, 8)} (this app). ` +
+        "Prune was skipped, so that no data is removed; the next upkeep checks again",
     );
-    expect(blocked!.log.join("\n")).not.toMatch(/Applying retention|Removing data/);
+    expect(blocked.log.join("\n")).not.toMatch(/Applying retention|Removing data/);
     expect(await list(repository, "packs")).toEqual(packs);
 
     // Listed again: the snapshot is whole, and the upkeep goes on as usual.
-    await showSnapshot();
-    const dumped = await runRestic(repository, ["dump", "--no-lock", saved!.snapshotId!, "/backups.dump"]);
+    await show();
+    const dumped = await runRestic(repository, ["dump", "--no-lock", saved, "/backups.dump"]);
     expect(dumped.code).toBe(0);
     expect(dumped.stdout.length).toBeGreaterThan(0);
     const next = await runUpkeep(admin);
@@ -179,28 +191,95 @@ describe("the upkeep", () => {
     expect(next.log.join("\n")).toMatch(/Removing data no snapshot uses/);
   });
 
+  it("knows the snapshots saved since the previous upkeep before it stored a listing", async () => {
+    const admin = await createUser();
+    const { prefix } = await setUpTarget(admin);
+    expect((await runUpkeep(admin)).status).toBe("succeeded");
+    // As after the update that brought the stored listing.
+    await getDb().delete(settings).where(eq(settings.key, LISTED_SNAPSHOTS_KEY));
+
+    const { saved } = await hideNextBackup(admin, prefix);
+    const blocked = await finishUpkeep();
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toMatch(
+      new RegExp(`does not list 1 snapshot\\(s\\) the app knows of: ${saved.slice(0, 8)}`),
+    );
+  });
+
+  it("does not miss the snapshots it forgot before it was cut short", async () => {
+    const admin = await createUser();
+    await setUpTarget(admin);
+    const repository = await openRepository(getDb());
+    const tag = sourceTag(randomUUID());
+    await backupCommandOutput(repository, { tag, filename: "data.bin", command: RANDOM_DATA });
+    expect((await runUpkeep(admin)).status).toBe("succeeded");
+
+    // The source was deleted with its snapshots: an upkeep forgets them, then the worker restarts.
+    await queueForget(getDb(), tag, repository.url);
+    expect(await forgetDeletedSources(getDb(), repository)).toEqual([]);
+    const next = await runUpkeep(admin);
+    expect(next.error).toBeNull();
+    expect(next.status).toBe("succeeded");
+  });
+
   it("removes data again after a week, and puts it back once the snapshot is listed again", async () => {
     const admin = await createUser();
     const { prefix } = await setUpTarget(admin);
     const repository = await openRepository(getDb());
     expect((await runUpkeep(admin)).status).toBe("succeeded");
-    const [first] = await getDb().select().from(runs).where(eq(runs.kind, "self"));
-    // As in the incident: the snapshot and the index that names its packs are not listed.
-    const show = [await hide(`${prefix}/snapshots/${first!.snapshotId}`)];
-    for (const index of await list(repository, "index")) show.push(await hide(`${prefix}/index/${index}`));
+    // A source's backup (as its agent saves one); as in the incident, the bucket then leaves its
+    // snapshot and the index that names its packs out of the listing.
+    const created = await request("POST", "/api/v1/sources", {
+      userId: admin.id,
+      body: {
+        kind: "app",
+        name: "Timesheets",
+        schedule: { type: "hourly", every: 1, minute: 0 },
+        retention: DEFAULT_RETENTION,
+      },
+    });
+    const sourceId = created.body.source.id as string;
+    const indexes = await list(repository, "index");
+    const backup = await backupCommandOutput(repository, {
+      tag: sourceTag(sourceId),
+      filename: "backup.tar",
+      command: RANDOM_DATA,
+    });
+    const saved = backup.snapshotId;
+    await getDb().insert(runs).values({
+      kind: "backup",
+      sourceId,
+      trigger: "manual",
+      status: "succeeded",
+      startedAt: new Date(),
+      finishedAt: new Date(),
+      snapshotId: saved,
+    });
+    const shows = [await hide(`${prefix}/snapshots/${saved}`)];
+    for (const index of await list(repository, "index")) {
+      if (!indexes.includes(index)) shows.push(await hide(`${prefix}/index/${index}`));
+    }
+    expect(shows).toHaveLength(2);
+    const blocked = await runUpkeep(admin);
+    expect(blocked.status).toBe("failed");
+    expect(blocked.error).toMatch(new RegExp(`knows of: ${saved.slice(0, 8)} \\(Timesheets\\)`));
 
-    // The listing the upkeep compares with is more than a week old: it removes data again.
-    const record = await readSetting<{ at: string }>(getDb(), LISTED_SNAPSHOTS_KEY);
+    // Missing for more than a week: it no longer holds prune back.
+    const record = await readSetting<{ missingSince: Record<string, string> }>(getDb(), LISTED_SNAPSHOTS_KEY);
+    expect(Object.keys(record!.missingSince)).toEqual([saved]);
     await writeSetting(getDb(), LISTED_SNAPSHOTS_KEY, {
       ...record,
-      at: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      missingSince: { [saved]: new Date(Date.now() - 8 * 86_400_000).toISOString() },
     });
     const late = await runUpkeep(admin);
     expect(late.error).toBeNull();
+    expect(late.warnings).toContain(
+      "1 snapshot(s) have been missing from the bucket's listing for more than 7 days; they no longer hold prune back",
+    );
     expect(late.log.join("\n")).toMatch(/Removing data no snapshot uses \(prune\)/);
 
     // The snapshot and the index show up again: the packs come back from the bucket's earlier versions.
-    for (const showAgain of show) await showAgain();
+    for (const showAgain of shows) await showAgain();
     expect((await checkRepository(repository)).missingPacks.length).toBeGreaterThan(0);
     const repaired = await runUpkeep(admin);
     expect(repaired.error).toBeNull();

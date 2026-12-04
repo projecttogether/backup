@@ -13,6 +13,7 @@ import type { Actor } from "../auth/principal";
 import { initRepository, probeRepository, repositoryUrl, type Repository } from "../restic/restic";
 import { listSourceRows } from "../sources/service";
 import { readBucketProtection } from "./bucket";
+import { startListedSnapshots } from "../worker/listed-snapshots";
 import type { RepositoryBucket } from "./objects";
 
 /** The target as stored (key `target`); secrets encrypted. */
@@ -172,6 +173,7 @@ async function saveTargetLocked(
     protection: moved || keysChanged ? null : (current?.protection ?? null),
   };
   await writeSetting(db, TARGET_KEY, next);
+  if (moved) await startListedSnapshots(db, repositoryUrl(next));
   await audit(db, actor, {
     action: "target.update",
     entityType: "target",

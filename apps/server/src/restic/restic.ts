@@ -575,16 +575,17 @@ export function dumpSnapshot(
   return { stream: child.stdout, done };
 }
 
-/** Applies a source's retention (restic forget), per tag; the newest snapshot always stays. */
+/** Applies a source's retention (restic forget), per tag; the newest snapshot always stays. Returns the IDs it forgot. */
 export async function forgetByPolicy(
   repository: Repository,
   options: { tag: string; retention: Retention; signal?: AbortSignal },
-) {
+): Promise<string[]> {
   const { retention } = options;
-  await runOrThrow(
+  const result = await runOrThrow(
     repository,
     [
       "forget",
+      "--json",
       "--tag",
       options.tag,
       "--group-by",
@@ -607,6 +608,8 @@ export async function forgetByPolicy(
     "Old snapshots could not be removed",
     { signal: options.signal },
   );
+  const groups = JSON.parse(result.stdout.trim() || "[]") as { remove?: { id: string }[] | null }[];
+  return groups.flatMap((group) => (group.remove ?? []).map((snapshot) => snapshot.id));
 }
 
 /** Forgets the given snapshots (a deleted source's); the next prune removes their data. */
@@ -647,12 +650,19 @@ export async function checkRepository(
     "2h",
     ...(options.readData ? [`--read-data-subset=${options.readData}`] : []),
   ];
-  const result = await runRestic(repository, args, { signal: options.signal });
+  // Collected line by line: restic reports missing packs first, and later errors can push them out of `stderr`.
+  const missingPacks = new Set<string>();
+  const collect = (line: string) => parseMissingPacks(line).forEach((id) => missingPacks.add(id));
+  const result = await runRestic(repository, args, {
+    signal: options.signal,
+    onLine: collect,
+    onErrorLine: collect,
+  });
   if (result.code === 0) return { ok: true, message: null, missingPacks: [] };
   return {
     ok: false,
     message: errorLine(result.stderr, `restic check exited with ${result.code}`),
-    missingPacks: parseMissingPacks(`${result.stdout}\n${result.stderr}`),
+    missingPacks: [...missingPacks],
   };
 }
 

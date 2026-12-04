@@ -252,11 +252,13 @@ listing for a while (prune removes the data of every snapshot it does not
 see):
 
 - **Before removing anything**, the upkeep compares the bucket's listing
-  with the snapshots it knows of: the ones it listed after its last
-  retention and the ones backups saved since. While one is missing, it
-  skips retention and prune and fails with the snapshots' IDs. After 7 days
-  it removes data again (a snapshot missing that long was most likely
-  removed outside the app).
+  with the snapshots it knows of: the ones it listed before its last prune
+  and the ones backups saved since, less the ones it forgot. It compares
+  before the retention and again right before prune. While a snapshot is
+  missing, it skips prune (and the retention, when it is missing before it)
+  and fails with the snapshot's ID. A snapshot missing for more than 7 days
+  no longer holds prune back (it was most likely removed outside the app);
+  the upkeep then warns.
 - **When the check finds pack files missing**, the upkeep looks for their
   earlier versions in the bucket (versioning, kept by Object Lock and the
   lifecycle rule), puts back each version whose content matches the pack's
