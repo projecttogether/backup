@@ -9,6 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { SourceTest } from "@backup/shared/api/sources";
 import * as Sentry from "@sentry/node";
 import {
+  cleanName,
   folderName,
   outlineStateDir,
   type FetchFailure,
@@ -504,17 +505,21 @@ function childrenOf(blocks: NotionObject[], into: Children = { pages: [], databa
 
 /**
  * The file's name in the page's `files/` folder: its key, then its own name,
- * safe for any file system. A long name is cut short before its ending
- * (".mp4"), which the settings' file types to skip look at.
+ * safe for any file system. A long name is cut short before "…" and its
+ * ending (".mp4", ".tar.gz": any file type to skip may name it); "…" keeps
+ * the cut from making another type ("a.tar" and ".gz").
  */
 export function fileName(file: Pick<HostedFile, "key" | "name">): string {
+  const whole = cleanName(file.name).trim();
   let name = folderName(file.name) || "file";
   while (Buffer.byteLength(name) > 150) name = name.slice(0, -1);
-  const ending = /\.[\p{L}\p{N}]{1,20}$/u.exec(file.name.trim())?.[0];
-  if (ending && !name.endsWith(ending)) {
+  // The longest ending a file type can be: up to 20 characters after the dot.
+  const ending = /(?:\.[\p{L}\p{N}_-]+)+$/u.exec(whole.slice(-21))?.[0];
+  if (ending && name !== whole) {
     const stem = Array.from(name);
-    while (stem.length + ending.length > 100 || Buffer.byteLength(stem.join("") + ending) > 150) stem.pop();
-    name = `${stem.join("").trimEnd()}${ending}`;
+    const cut = () => `${stem.join("").trimEnd()}…${ending}`;
+    while (cut().length > 100 || Buffer.byteLength(cut()) > 150) stem.pop();
+    name = cut();
   }
   return `${file.key}-${name}`;
 }
