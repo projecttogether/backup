@@ -127,12 +127,20 @@ describe("items of one name", () => {
       { path: "Board/minutes (a2).pdf", size: 4, modTime: at, id: "a2" },
       // Below two folders "Board": rclone's path could lead into the other one.
       { path: "Board/2026/plan.docx", size: -1, modTime: at, id: "b1" },
-      { path: "Budget/.DS_Store (c1)", size: 1, modTime: at, id: "c1" },
-      { path: "Budget/.DS_Store (c2)", size: 1, modTime: at, id: "c2" },
+      { path: "Budget/(c1).DS_Store", size: 1, modTime: at, id: "c1" },
+      { path: "Budget/(c2).DS_Store", size: 1, modTime: at, id: "c2" },
       { path: "Budget/report.xlsx", size: 5, modTime: at },
       { path: "Icon\r (e1)", size: 0, modTime: at, id: "e1" },
       { path: "Icon\r (e2)", size: 0, modTime: at, id: "e2" },
     ]);
+    // Before the first dot: the name keeps its file types ("tar.gz") for the skip rules.
+    const archive = { path: "a.tar.gz", size: 1, modTime: at, isDir: false };
+    expect(
+      apartByName([
+        { ...archive, id: "x1" },
+        { ...archive, id: "x2" },
+      ]).map((file) => file.path),
+    ).toEqual(["a (x1).tar.gz", "a (x2).tar.gz"]);
   });
 
   describe("download", () => {
@@ -142,7 +150,8 @@ describe("items of one name", () => {
 
     beforeAll(async () => {
       // A stand-in for rclone: it notes each call, lists listing.json, and writes the files it
-      // is asked for (copyid: the ID as content; ID "bad": refused).
+      // is asked for (copyid: the ID as content). ID "bad": refused as rclone 1.76 refuses a file;
+      // ID "down": failed without an error about the file (a refused sign-in).
       directory = await mkdtemp(path.join(os.tmpdir(), "backups-drive-ids-"));
       root = path.join(directory, "copy");
       const script = path.join(directory, "rclone");
@@ -154,8 +163,10 @@ describe("items of one name", () => {
           'echo "$*" >> "$dir/calls.txt"',
           'if [ "$1" = lsjson ]; then cat "$dir/listing.json"; exit 0; fi',
           'if [ "$1" = backend ] && [ "$4" = bad ]; then',
-          `  printf '{"level":"critical","msg":"failed copyid \\"bad\\" to \\"%s\\": googleapi: Error 403: cannotDownloadAbusiveFile"}\n' "$5" >&2; exit 1`,
+          `  echo '{"level":"error","msg":"Failed to copy: failed to open source object: googleapi: Error 403: cannotDownloadAbusiveFile","object":"minutes.pdf"}' >&2`,
+          `  echo '{"level":"notice","msg":"Failed to backend: command \\"copyid\\" failed"}' >&2; exit 1`,
           "fi",
+          'if [ "$1" = backend ] && [ "$4" = down ]; then exit 1; fi',
           'if [ "$1" = backend ]; then mkdir -p "$(dirname "$5")"; printf "%s" "$4" > "$5"; exit 0; fi',
           'if [ "$1" = copy ]; then',
           '  tr "\\0" "\\n" < "$5" | while IFS= read -r file; do mkdir -p "$(dirname "$3/$file")"; printf path > "$3/$file"; done',
@@ -197,8 +208,8 @@ describe("items of one name", () => {
         "Board/minutes (a1).pdf",
         "Board/minutes (a2).pdf",
         "Board/2026/plan.docx",
-        "Budget/.DS_Store (c1)",
-        "Budget/.DS_Store (c2)",
+        "Budget/(c1).DS_Store",
+        "Budget/(c2).DS_Store",
         "Budget/report.xlsx",
         "Board/minutes (bad).pdf",
       ]);
@@ -206,16 +217,30 @@ describe("items of one name", () => {
 
       const failures = await outline.fetch(listing.items, root);
       expect(failures).toEqual([
-        { path: "Board/minutes (bad).pdf", message: "googleapi: Error 403: cannotDownloadAbusiveFile" },
+        {
+          path: "Board/minutes (bad).pdf",
+          message:
+            "Failed to copy: failed to open source object: googleapi: Error 403: cannotDownloadAbusiveFile",
+        },
       ]);
       expect(await readFile(path.join(root, "Board/minutes (a2).pdf"), "utf8")).toBe("a2");
       expect(await readFile(path.join(root, "Board/2026/plan.docx"), "utf8")).toBe("b1");
-      expect(await readFile(path.join(root, "Budget/.DS_Store (c1)"), "utf8")).toBe("c1");
+      expect(await readFile(path.join(root, "Budget/(c1).DS_Store"), "utf8")).toBe("c1");
       // Only the file whose path leads to it alone goes by path.
       expect(await readFile(path.join(root, "Budget/report.xlsx"), "utf8")).toBe("path");
       const calls = (await readFile(path.join(directory, "calls.txt"), "utf8")).split("\n");
       expect(calls.filter((call) => call.startsWith("copy ")).length).toBe(1);
       expect(calls.filter((call) => call.startsWith("backend copyid gdrive: a1 ")).length).toBe(1);
+
+      // Without an error about the file, the download fails as a whole.
+      await writeFile(
+        path.join(directory, "listing.json"),
+        `[\n${["ok", "down"].map((id) => JSON.stringify({ Path: "x.pdf", Size: 1, ModTime: at, IsDir: false, ID: id })).join(",\n")}\n]\n`,
+      );
+      const again = await outline.list(new Map());
+      await expect(outline.fetch(again.items, root)).rejects.toThrow(
+        "The Google Drive download failed: rclone exited with 1",
+      );
     });
   });
 });

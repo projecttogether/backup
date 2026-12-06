@@ -1,4 +1,4 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { DriveConfig, SourceTest } from "@backup/shared/api/sources";
 import {
@@ -264,13 +264,17 @@ export function driveItem(
 /** A file of a listing; with `id`, it is downloaded by its ID, as its path does not lead to it alone. */
 export type DriveFile = { path: string; size: number; modTime: string; id?: string };
 
-/** `minutes.docx` with the ID: `minutes (<id>).docx`. */
+/**
+ * `minutes.docx` with the ID: `minutes (<id>).docx`; before the first dot, so that the name
+ * keeps its file types for the skip rules (`a (<id>).tar.gz`, `(<id>).DS_Store`).
+ */
 function withId(file: string, id: string): string {
   const slash = file.lastIndexOf("/");
   const name = file.slice(slash + 1);
-  const dot = name.lastIndexOf(".");
-  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
-  return `${file.slice(0, slash + 1)}${stem} (${id})${extension}`;
+  const dot = name.indexOf(".");
+  const stem = dot === -1 ? name : name.slice(0, dot);
+  const tag = stem ? ` (${id})` : `(${id})`;
+  return `${file.slice(0, slash + 1)}${stem}${tag}${dot === -1 ? "" : name.slice(dot)}`;
 }
 
 /**
@@ -371,28 +375,23 @@ export function driveOutline(
       for (const remote of remotes) {
         const prefix = remote.target ? `${remote.target}/` : "";
         const mine = batch.filter((item) => item.path.startsWith(prefix));
-        // By ID, one at a time (copyid stops at the first file it cannot copy), under a short name
-        // first: rclone's error then names that name, and its cause fits the message.
-        const download = path.join(outlineStateDir(source.id), "download");
+        // By ID, one at a time: copyid stops at the first file it cannot copy.
         for (const item of mine.filter((each) => byId.has(each.path))) {
-          await rm(download, { force: true });
           const copied = await rclone(
-            ["backend", "copyid", remote.path, byId.get(item.path)!, download],
+            ["backend", "copyid", remote.path, byId.get(item.path)!, path.join(root, item.path)],
             remote.env,
             options.signal,
           );
           if (options.signal.aborted) throw new Error("Stopped");
-          if (copied.code === 0) {
-            const file = path.join(root, item.path);
-            await mkdir(path.dirname(file), { recursive: true });
-            await rename(download, file);
-            continue;
+          if (copied.code === 0) continue;
+          // An error about the file leaves it out; any other (a refused sign-in) fails the download.
+          const failed = copied.errors.find((error) => error.kind === "item");
+          if (!failed) {
+            throw new Error(
+              `The Google Drive download failed: ${rcloneSummary(copied.errors, `rclone exited with ${copied.code}`)}`,
+            );
           }
-          const message = rcloneSummary(copied.errors, `rclone exited with ${copied.code}`);
-          failures.push({
-            path: item.path,
-            message: message.replace(/^failed copyid "[^"]*" to "[^"]*": /, ""),
-          });
+          failures.push({ path: item.path, message: failed.message });
         }
         const byPath = mine.filter((item) => !byId.has(item.path));
         if (byPath.length === 0) continue;
