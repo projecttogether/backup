@@ -495,9 +495,8 @@ export function githubOutline(
           errors.push(`${repository}: ${refusal(refs)}`);
           continue;
         }
-        if (refs.lines.length === 0) {
-          warnings.push(`${repository}: the repository is empty, nothing to back up`);
-        } else {
+        // An empty repository has nothing to back up: it is left out without a warning.
+        if (refs.lines.length > 0) {
           items.push({
             path: bundlePath(repository),
             version: refsVersion(refs.lines),

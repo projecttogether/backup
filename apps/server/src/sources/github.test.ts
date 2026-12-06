@@ -137,9 +137,9 @@ describe("the GitHub source", () => {
       expect(item).toMatchObject({ size: null, modTime: null });
       expect(item.version).toMatch(/^[0-9a-f]{64}$/);
     }
-    // A missing wiki is normal; an empty repository has nothing to back up.
+    // A missing wiki is normal; an empty repository is left out without a warning.
     expect(listing.errors).toEqual([]);
-    expect(listing.warnings).toEqual(["acme/empty: the repository is empty, nothing to back up"]);
+    expect(listing.warnings).toEqual([]);
     expect(listing.keep!("acme/site.bundle")).toBe(false);
   });
 
