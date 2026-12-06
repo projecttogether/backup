@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { DriveConfig, SourceTest } from "@backup/shared/api/sources";
 import {
@@ -10,7 +10,15 @@ import {
   type OutlineItem,
   type OutlineSource,
 } from "./outline";
-import { copyListed, countRemote, listRemote, rclone, rcloneSummary, type Remote } from "./rclone";
+import {
+  copyListed,
+  countRemote,
+  listRemote,
+  rclone,
+  rcloneSummary,
+  type ListedEntry,
+  type Remote,
+} from "./rclone";
 import { parseServiceAccountKey, sourceSecret, type SourceRow } from "./service";
 import { skipOf, skipRules } from "./skip";
 
@@ -42,6 +50,9 @@ function baseEnv(source: Pick<SourceRow, "config">, key: string): Record<string,
     RCLONE_CONFIG_GDRIVE_IMPERSONATE: (source.config as DriveConfig).subject,
     RCLONE_CONFIG_GDRIVE_EXPORT_FORMATS: EXPORT_FORMATS,
     RCLONE_CONFIG_GDRIVE_SKIP_SHORTCUTS: "true",
+    // Files Google flags as malware or spam are in Drive too, and the backup only stores them.
+    // Google allows it to a manager of the shared drive or the file's owner, else refuses as before.
+    RCLONE_CONFIG_GDRIVE_ACKNOWLEDGE_ABUSE: "true",
   };
 }
 
@@ -250,6 +261,47 @@ export function driveItem(
   };
 }
 
+/** A file of a listing; with `id`, it is downloaded by its ID, as its path does not lead to it alone. */
+export type DriveFile = { path: string; size: number; modTime: string; id?: string };
+
+/** `minutes.docx` with the ID: `minutes (<id>).docx`. */
+function withId(file: string, id: string): string {
+  const slash = file.lastIndexOf("/");
+  const name = file.slice(slash + 1);
+  const dot = name.lastIndexOf(".");
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  return `${file.slice(0, slash + 1)}${stem} (${id})${extension}`;
+}
+
+/**
+ * Drive lets items of one folder share a name, and rclone, which reaches
+ * files by their path, would download only one of them. Each file of such a
+ * name gets its ID in its name (`minutes (<id>).docx`, stable from run to
+ * run) and is downloaded by its ID; so is each file below folders of one
+ * name, which rclone lists as one folder.
+ */
+export function apartByName(entries: ListedEntry[]): DriveFile[] {
+  const folders = new Map<string, number>();
+  const files = new Map<string, number>();
+  for (const entry of entries) {
+    const counts = entry.isDir ? folders : files;
+    counts.set(entry.path, (counts.get(entry.path) ?? 0) + 1);
+  }
+  const inSharedFolder = (file: string) => {
+    for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
+      if ((folders.get(file.slice(0, slash)) ?? 0) > 1) return true;
+    }
+    return false;
+  };
+  return entries
+    .filter((entry) => !entry.isDir)
+    .map(({ path: file, size, modTime, id }) => {
+      const shared = (files.get(file) ?? 0) > 1;
+      if (!id || !(shared || inSharedFolder(file))) return { path: file, size, modTime };
+      return { path: shared ? withId(file, id) : file, size, modTime, id };
+    });
+}
+
 /** The source for the backup: lists the shared drives or folders, downloads the files it is given. */
 export function driveOutline(
   source: SourceRow,
@@ -259,6 +311,8 @@ export function driveOutline(
   const allDrives = (source.config as DriveConfig).scope.type === "all_shared_drives";
   // All shared drives: those of the listing, which the download then uses too.
   let remotes: DriveRemote[] = [];
+  // The listing's files to download by their ID (their path in the copy → ID).
+  const byId = new Map<string, string>();
   return {
     // Google's limit for exports; files of unknown size are mostly exports.
     unknownSize: 10_000_000,
@@ -268,6 +322,7 @@ export function driveOutline(
       const directories: string[] = [];
       const errors: string[] = [];
       let duplicates = 0;
+      byId.clear();
       remotes = await resolveRemotes(source, key, options.signal);
       if (allDrives) await options.log(`The user is a member of ${remotes.length} shared drive(s)`);
       for (const remote of remotes) {
@@ -279,14 +334,20 @@ export function driveOutline(
               : "Listing the shared drive",
         );
         if (remote.target) directories.push(remote.target);
+        const entries: ListedEntry[] = [];
         const listed = await listRemote(remote, {
           what: "Google Drive",
           signal: options.signal,
           onEntry: (entry) => {
             if (entry.isDir) directories.push(remote.target ? `${remote.target}/${entry.path}` : entry.path);
-            else items.push(driveItem(remote.target, entry, remote.drive));
+            entries.push(entry);
           },
         });
+        for (const file of apartByName(entries)) {
+          const item = driveItem(remote.target, file, remote.drive);
+          if (file.id) byId.set(item.path, file.id);
+          items.push(item);
+        }
         duplicates += listed.duplicates.length;
         for (const name of listed.duplicates) {
           errors.push(`${name}: skipped, another item has the same name`.slice(0, 500));
@@ -310,9 +371,33 @@ export function driveOutline(
       for (const remote of remotes) {
         const prefix = remote.target ? `${remote.target}/` : "";
         const mine = batch.filter((item) => item.path.startsWith(prefix));
-        if (mine.length === 0) continue;
+        // By ID, one at a time (copyid stops at the first file it cannot copy), under a short name
+        // first: rclone's error then names that name, and its cause fits the message.
+        const download = path.join(outlineStateDir(source.id), "download");
+        for (const item of mine.filter((each) => byId.has(each.path))) {
+          await rm(download, { force: true });
+          const copied = await rclone(
+            ["backend", "copyid", remote.path, byId.get(item.path)!, download],
+            remote.env,
+            options.signal,
+          );
+          if (options.signal.aborted) throw new Error("Stopped");
+          if (copied.code === 0) {
+            const file = path.join(root, item.path);
+            await mkdir(path.dirname(file), { recursive: true });
+            await rename(download, file);
+            continue;
+          }
+          const message = rcloneSummary(copied.errors, `rclone exited with ${copied.code}`);
+          failures.push({
+            path: item.path,
+            message: message.replace(/^failed copyid "[^"]*" to "[^"]*": /, ""),
+          });
+        }
+        const byPath = mine.filter((item) => !byId.has(item.path));
+        if (byPath.length === 0) continue;
         const { errors } = await copyListed(remote, {
-          paths: mine.map((item) => item.path.slice(prefix.length)),
+          paths: byPath.map((item) => item.path.slice(prefix.length)),
           destination: remote.target ? path.join(root, remote.target) : root,
           listFile: path.join(outlineStateDir(source.id), "download.txt"),
           what: "The Google Drive download",

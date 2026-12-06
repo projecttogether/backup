@@ -3,7 +3,17 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetConfigForTests } from "../config";
-import { driveItem, listSharedDrives, remotesOf, resolveRemotes, sharedDriveRemotes } from "./google-drive";
+import { encryptSecret } from "../core/crypto";
+import {
+  apartByName,
+  driveItem,
+  driveOutline,
+  listSharedDrives,
+  remotesOf,
+  resolveRemotes,
+  sharedDriveRemotes,
+} from "./google-drive";
+import type { SourceRow } from "./service";
 
 const key = JSON.stringify(
   { type: "service_account", client_email: "a@b.iam.gserviceaccount.com", private_key: "x" },
@@ -24,6 +34,8 @@ describe("Google Drive", () => {
       RCLONE_CONFIG_GDRIVE_IMPERSONATE: "backup@example.org",
       RCLONE_CONFIG_GDRIVE_TEAM_DRIVE: "0ABCdefGHIjk",
       RCLONE_CONFIG_GDRIVE_EXPORT_FORMATS: "docx,xlsx,pptx,svg",
+      // Files Google flags as malware or spam are backed up too.
+      RCLONE_CONFIG_GDRIVE_ACKNOWLEDGE_ABUSE: "true",
     });
     // The key on one line.
     expect(remote!.env.RCLONE_CONFIG_GDRIVE_SERVICE_ACCOUNT_CREDENTIALS).not.toContain("\n");
@@ -89,6 +101,121 @@ describe("Google Drive", () => {
     expect(driveItem("", { path: "a.pdf", size: 3, modTime: "2026-11-02T10:00:00Z" })).toMatchObject({
       path: "a.pdf",
       size: 3,
+    });
+  });
+});
+
+describe("items of one name", () => {
+  const at = "2026-11-02T10:00:00Z";
+  const entries = [
+    { path: "Board", size: -1, modTime: at, isDir: true, id: "f1" },
+    { path: "Board", size: -1, modTime: at, isDir: true, id: "f2" },
+    { path: "Board/minutes.pdf", size: 3, modTime: at, isDir: false, id: "a1" },
+    { path: "Board/minutes.pdf", size: 4, modTime: at, isDir: false, id: "a2" },
+    { path: "Board/2026/plan.docx", size: -1, modTime: at, isDir: false, id: "b1" },
+    { path: "Budget", size: -1, modTime: at, isDir: true, id: "f3" },
+    { path: "Budget/.DS_Store", size: 1, modTime: at, isDir: false, id: "c1" },
+    { path: "Budget/.DS_Store", size: 1, modTime: at, isDir: false, id: "c2" },
+    { path: "Budget/report.xlsx", size: 5, modTime: at, isDir: false, id: "d1" },
+    { path: "Icon\r", size: 0, modTime: at, isDir: false, id: "e1" },
+    { path: "Icon\r", size: 0, modTime: at, isDir: false, id: "e2" },
+  ];
+
+  it("gives files of one name their ID, and takes them and the files below folders of one name by ID", () => {
+    expect(apartByName(entries)).toEqual([
+      { path: "Board/minutes (a1).pdf", size: 3, modTime: at, id: "a1" },
+      { path: "Board/minutes (a2).pdf", size: 4, modTime: at, id: "a2" },
+      // Below two folders "Board": rclone's path could lead into the other one.
+      { path: "Board/2026/plan.docx", size: -1, modTime: at, id: "b1" },
+      { path: "Budget/.DS_Store (c1)", size: 1, modTime: at, id: "c1" },
+      { path: "Budget/.DS_Store (c2)", size: 1, modTime: at, id: "c2" },
+      { path: "Budget/report.xlsx", size: 5, modTime: at },
+      { path: "Icon\r (e1)", size: 0, modTime: at, id: "e1" },
+      { path: "Icon\r (e2)", size: 0, modTime: at, id: "e2" },
+    ]);
+  });
+
+  describe("download", () => {
+    let directory: string;
+    let root: string;
+    const previous = process.env.RCLONE_BINARY;
+
+    beforeAll(async () => {
+      // A stand-in for rclone: it notes each call, lists listing.json, and writes the files it
+      // is asked for (copyid: the ID as content; ID "bad": refused).
+      directory = await mkdtemp(path.join(os.tmpdir(), "backups-drive-ids-"));
+      root = path.join(directory, "copy");
+      const script = path.join(directory, "rclone");
+      await writeFile(
+        script,
+        [
+          "#!/bin/sh",
+          'dir=$(dirname "$0")',
+          'echo "$*" >> "$dir/calls.txt"',
+          'if [ "$1" = lsjson ]; then cat "$dir/listing.json"; exit 0; fi',
+          'if [ "$1" = backend ] && [ "$4" = bad ]; then',
+          `  printf '{"level":"critical","msg":"failed copyid \\"bad\\" to \\"%s\\": googleapi: Error 403: cannotDownloadAbusiveFile"}\n' "$5" >&2; exit 1`,
+          "fi",
+          'if [ "$1" = backend ]; then mkdir -p "$(dirname "$5")"; printf "%s" "$4" > "$5"; exit 0; fi',
+          'if [ "$1" = copy ]; then',
+          '  tr "\\0" "\\n" < "$5" | while IFS= read -r file; do mkdir -p "$(dirname "$3/$file")"; printf path > "$3/$file"; done',
+          "  exit 0",
+          "fi",
+          "exit 1",
+          "",
+        ].join("\n"),
+      );
+      await chmod(script, 0o755);
+      process.env.RCLONE_BINARY = script;
+      resetConfigForTests();
+    });
+    afterAll(async () => {
+      if (previous === undefined) delete process.env.RCLONE_BINARY;
+      else process.env.RCLONE_BINARY = previous;
+      resetConfigForTests();
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    it("downloads files of one name by their ID, the others by their path", async () => {
+      const listed = [
+        ...entries.filter((entry) => !entry.path.startsWith("Icon")),
+        { ...entries[2]!, id: "bad", size: 9 },
+      ];
+      await writeFile(
+        path.join(directory, "listing.json"),
+        `[\n${listed.map((entry) => JSON.stringify({ Path: entry.path, Name: "", Size: entry.size, ModTime: entry.modTime, IsDir: entry.isDir, ID: entry.id })).join(",\n")}\n]\n`,
+      );
+      const source = {
+        id: "s1",
+        kind: "google_drive",
+        config: { subject: "backup@example.org", scope: { type: "shared_drive", driveId: "0Adrive" } },
+        secrets: { serviceAccountKey: encryptSecret(key) },
+      } as unknown as SourceRow;
+      const outline = driveOutline(source, { signal: new AbortController().signal, log: async () => {} });
+      const listing = await outline.list(new Map());
+      expect(listing.items.map((item) => item.path)).toEqual([
+        "Board/minutes (a1).pdf",
+        "Board/minutes (a2).pdf",
+        "Board/2026/plan.docx",
+        "Budget/.DS_Store (c1)",
+        "Budget/.DS_Store (c2)",
+        "Budget/report.xlsx",
+        "Board/minutes (bad).pdf",
+      ]);
+      expect(listing.warnings).toEqual([]);
+
+      const failures = await outline.fetch(listing.items, root);
+      expect(failures).toEqual([
+        { path: "Board/minutes (bad).pdf", message: "googleapi: Error 403: cannotDownloadAbusiveFile" },
+      ]);
+      expect(await readFile(path.join(root, "Board/minutes (a2).pdf"), "utf8")).toBe("a2");
+      expect(await readFile(path.join(root, "Board/2026/plan.docx"), "utf8")).toBe("b1");
+      expect(await readFile(path.join(root, "Budget/.DS_Store (c1)"), "utf8")).toBe("c1");
+      // Only the file whose path leads to it alone goes by path.
+      expect(await readFile(path.join(root, "Budget/report.xlsx"), "utf8")).toBe("path");
+      const calls = (await readFile(path.join(directory, "calls.txt"), "utf8")).split("\n");
+      expect(calls.filter((call) => call.startsWith("copy ")).length).toBe(1);
+      expect(calls.filter((call) => call.startsWith("backend copyid gdrive: a1 ")).length).toBe(1);
     });
   });
 });

@@ -104,6 +104,13 @@ so a wrong user never saves an empty snapshot. A Workspace admin is not a
 member of every drive: add the backup user to each shared drive to back up
 (Viewer is enough).
 
+Drive allows several files of one name in a folder. Each of them is backed
+up with its Drive ID in its name: `minutes (1AbC…).docx`, so it can be
+found in Drive (`drive.google.com/file/d/<id>`). The files of folders of
+one name are backed up together, in one folder. Files Google flags as
+malware or spam are backed up too when the user is a manager of the shared
+drive; otherwise Google refuses them and the run ends with a warning.
+
 Files that cannot be downloaded (for example a Google document larger than
 Google's export limit) are listed in the run's log, and the run ends with a
 warning; the snapshot holds their earlier version, if there is one. When
