@@ -177,7 +177,8 @@ export function itemErrors(result: RcloneResult, what: string): RcloneError[] {
 }
 
 /** A file or folder as `rclone lsjson` lists it; `path` as rclone writes it in the local copy. */
-export type ListedEntry = { path: string; size: number; modTime: string; isDir: boolean };
+/** `id`: the item's ID, from sources that have them (Google Drive). */
+export type ListedEntry = { path: string; size: number; modTime: string; isDir: boolean; id?: string };
 
 /*
  * rclone lists a name's control characters as their pictures (a line break
@@ -221,7 +222,13 @@ export function remoteName(local: string): string {
 export function parseListLine(line: string): ListedEntry | null {
   const text = line.trim().replace(/,$/, "");
   if (text === "[" || text === "]" || text === "") return null;
-  const entry = JSON.parse(text) as { Path?: unknown; Size?: unknown; ModTime?: unknown; IsDir?: unknown };
+  const entry = JSON.parse(text) as {
+    Path?: unknown;
+    Size?: unknown;
+    ModTime?: unknown;
+    IsDir?: unknown;
+    ID?: unknown;
+  };
   if (typeof entry.Path !== "string" || typeof entry.ModTime !== "string") {
     throw new Error("rclone listed an entry without a path or time");
   }
@@ -230,6 +237,7 @@ export function parseListLine(line: string): ListedEntry | null {
     size: typeof entry.Size === "number" ? entry.Size : -1,
     modTime: entry.ModTime,
     isDir: entry.IsDir === true,
+    ...(typeof entry.ID === "string" && entry.ID !== "" ? { id: entry.ID } : {}),
   };
 }
 
