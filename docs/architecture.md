@@ -111,9 +111,13 @@ part.
 
 `compose.yaml` gives `web` and `worker` a minute to stop
 (`stop_grace_period`), so restic can remove its locks before Docker kills
-the process. A lock that a kill leaves behind can hold back the next runs:
-backups wait for a lock up to 30 minutes, the upkeep up to 2 hours;
-`restic unlock` (with the recovery kit's values) removes stale locks.
+the process. A lock that no restic holds any more (after a kill, or a lock
+file the bucket left out of its listing for days) would hold back the next
+runs: backups wait for a lock up to 30 minutes, the upkeep up to 2 hours.
+So before each of its runs, the worker removes stale locks (`restic
+unlock`: locks older than 30 minutes, which restic renews every 5, or of a
+process of its host that ended) and notes it in the run's log; live locks
+stay. By hand, `restic unlock` with the recovery kit's values does the same.
 
 ## App sources: the agent protocol
 

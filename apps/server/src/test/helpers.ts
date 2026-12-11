@@ -1,5 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { sql } from "drizzle-orm";
+import { config } from "../config";
 import { getDb } from "../db/client";
+import { resticEnv, runRestic, type Repository } from "../restic/restic";
 import { users } from "../db/schema";
 import { createApp } from "../http/app";
 
@@ -84,6 +88,33 @@ export async function eventually<T>(check: () => Promise<T | undefined>, timeout
     if (value !== undefined) return value;
     if (Date.now() > until) throw new Error("Timed out waiting");
     await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** The IDs of the repository's locks. */
+export async function locksOf(repository: Repository): Promise<string[]> {
+  const result = await runRestic(repository, ["list", "locks", "--no-lock"]);
+  if (result.code !== 0) throw new Error(`restic list locks exited with ${result.code}`);
+  return result.stdout.split("\n").filter(Boolean);
+}
+
+/**
+ * Leaves a stale lock in the repository, as a restic that was killed does:
+ * a backup takes its lock and gets SIGKILL, so it never removes the lock.
+ */
+export async function leaveStaleLock(repository: Repository) {
+  const before = (await locksOf(repository)).length;
+  const child = spawn(config().RESTIC_BINARY, ["backup", "--stdin", "--stdin-filename", "killed.tar"], {
+    env: resticEnv(repository),
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  const exited = once(child, "exit");
+  try {
+    await eventually(async () => ((await locksOf(repository)).length > before ? true : undefined));
+  } finally {
+    child.kill("SIGKILL");
+    child.stdin.destroy();
+    await exited;
   }
 }
 
