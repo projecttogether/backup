@@ -427,6 +427,8 @@ const sourceBase = {
   retention: retentionSchema,
   status: sourceStatusSchema,
   lastRun: runSchema.nullable(),
+  /** The last backup that finished (succeeded, with warnings, or failed): the status comes from it. */
+  lastFinishedRun: runSchema.nullable(),
   lastSuccessAt: z.string().nullable(),
   /** The last successful run's snapshot. */
   lastSnapshot: snapshotSummarySchema.nullable(),

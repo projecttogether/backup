@@ -286,7 +286,7 @@ export async function checkAlerts(db: Db, now = new Date()) {
     if (problem && row.alertState !== problem) {
       const detail =
         problem === "failed"
-          ? (view.lastRun?.error ?? "See the run in the app.")
+          ? (view.lastFinishedRun?.error ?? "See the run in the app.")
           : `The last successful backup: ${view.lastSuccessAt ?? "never"}.`;
       await notify(db, row.id, problem, {
         subject: `Backup ${problemText[problem]}: ${view.name}`,
