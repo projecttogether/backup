@@ -205,20 +205,29 @@ describe("GitHub backups through an outline, with the real git and restic", () =
       await bundleRefs(first.snapshotId, "acme/site.bundle"),
     );
 
-    // Renamed within the organization: backed up under the new name, and the old name leaves the snapshot.
+    // Renamed within the organization: backed up under the new name, and the old name leaves the
+    // snapshot once one holds the new name.
     await publish("acme/home", "index.html");
     listed.push("acme/home");
     renamed.set("acme/site", "acme/home");
     const fourth = await run(organization());
     expect(fourth.log).toContain("acme/site was renamed to acme/home: it is backed up under its new name");
     expect(fourth.warnings).toEqual([]);
-    expect(await copy("acme/site.bundle")).toBe(false);
     expect(await bundleRefs(fourth.snapshotId, "acme/home.bundle")).toEqual(
       sh(["ls-remote", path.join(base, "acme/home.git")])
         .trim()
         .split("\n")
         .sort(),
     );
-    await expect(bundleRefs(fourth.snapshotId, "acme/site.bundle")).rejects.toThrow();
+    expect(await bundleRefs(fourth.snapshotId, "acme/site.bundle")).toEqual(
+      await bundleRefs(first.snapshotId, "acme/site.bundle"),
+    );
+    const fifth = await run(organization());
+    expect(fifth.warnings).toEqual([]);
+    expect(await copy("acme/site.bundle")).toBe(false);
+    await expect(bundleRefs(fifth.snapshotId, "acme/site.bundle")).rejects.toThrow();
+    expect(await bundleRefs(fifth.snapshotId, "acme/home.bundle")).toEqual(
+      await bundleRefs(fourth.snapshotId, "acme/home.bundle"),
+    );
   }, 120_000);
 });

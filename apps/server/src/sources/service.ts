@@ -91,16 +91,18 @@ function decryptOrNull(value: string | undefined): string | null {
   }
 }
 
+type RunRow = typeof runs.$inferSelect;
+
 /** The newest run and the newest finished run of each source. */
 async function runsBySource(db: DbOrTx, ids: string[]) {
-  if (ids.length === 0) return { newest: new Map(), finished: new Map() };
+  if (ids.length === 0) return { newest: new Map<string, RunRow>(), finished: new Map<string, RunRow>() };
   const newest = await db
     .selectDistinctOn([runs.sourceId])
     .from(runs)
     .where(and(inArray(runs.sourceId, ids), eq(runs.kind, "backup")))
     .orderBy(runs.sourceId, desc(runs.queuedAt));
   const finished = await db
-    .selectDistinctOn([runs.sourceId], { sourceId: runs.sourceId, status: runs.status })
+    .selectDistinctOn([runs.sourceId])
     .from(runs)
     .where(
       and(
@@ -112,7 +114,7 @@ async function runsBySource(db: DbOrTx, ids: string[]) {
     .orderBy(runs.sourceId, desc(runs.queuedAt));
   return {
     newest: new Map(newest.map((row) => [row.sourceId!, row])),
-    finished: new Map(finished.map((row) => [row.sourceId!, { status: row.status as RunStatus }])),
+    finished: new Map(finished.map((row) => [row.sourceId!, row])),
   };
 }
 
@@ -123,6 +125,7 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
   );
   return rows.map((row): Source => {
     const latest = newest.get(row.id) ?? null;
+    const lastFinished = finished.get(row.id) ?? null;
     const active = latest && ["queued", "running"].includes(latest.status) ? latest : null;
     const base = {
       id: row.id,
@@ -136,10 +139,11 @@ export async function sourceViews(db: DbOrTx, rows: SourceRow[], now = new Date(
         createdAt: row.createdAt,
         lastSuccessAt: row.lastSuccessAt,
         active: active ? { status: active.status as RunStatus } : null,
-        lastFinished: finished.get(row.id) ?? null,
+        lastFinished: lastFinished ? { status: lastFinished.status as RunStatus } : null,
         now,
       }),
       lastRun: latest ? runView(latest, row.name, row.kind) : null,
+      lastFinishedRun: lastFinished ? runView(lastFinished, row.name, row.kind) : null,
       lastSuccessAt: row.lastSuccessAt?.toISOString() ?? null,
       lastSnapshot: row.lastSnapshot ?? null,
       nextRunAt: row.enabled ? (row.nextRunAt?.toISOString() ?? null) : null,
@@ -248,7 +252,7 @@ export async function sourceProblems(db: DbOrTx, rows: SourceRow[], now = new Da
         schedule: row.schedule,
         createdAt: row.createdAt,
         lastSuccessAt: row.lastSuccessAt,
-        lastFinished: finished.get(row.id) ?? null,
+        lastFinished: finished.has(row.id) ? { status: finished.get(row.id)!.status as RunStatus } : null,
         now,
       }),
     ]),

@@ -505,12 +505,17 @@ describe("the GitHub source", () => {
     });
 
     it("follows a repository renamed within the organization, and keeps one moved away or gone", async () => {
+      // The copy holds the last snapshot's files: acme/site and acme/tools under their new names
+      // already, acme/locked not yet.
       const copy = stagingDir(SOURCE_ID);
       await mkdir(path.join(copy, "acme"), { recursive: true });
       for (const file of [
         "acme/site.bundle",
+        "acme/tools.bundle",
         "acme/website.bundle",
         "acme/website.wiki.bundle",
+        "acme/toolbox.bundle",
+        "acme/toolbox.wiki.bundle",
         "acme/retired.bundle",
         "acme/locked-old.bundle",
         "acme/handed.bundle",
@@ -520,6 +525,7 @@ describe("the GitHub source", () => {
       }
       const renamed = {
         "acme/website": "acme/site",
+        "acme/toolbox": "acme/tools",
         "acme/retired": "acme/old",
         "acme/locked-old": "acme/locked",
         "acme/handed": "other/handed",
@@ -544,19 +550,26 @@ describe("the GitHub source", () => {
           expect.arrayContaining([
             "acme/locked-old was renamed to acme/locked: it is backed up under its new name",
             "acme/retired was renamed to acme/old, which is archived: it is left out",
+            "acme/toolbox was renamed to acme/tools: it is backed up under its new name",
             "acme/website was renamed to acme/site: it is backed up under its new name",
           ]),
         );
         expect(listing.warnings).toEqual([
           "acme/deleted: GitHub no longer lists it (deleted, or out of the token's reach); the snapshot keeps its last backup",
           "acme/handed: GitHub now calls it other/handed, which this source does not back up; the snapshot keeps its last backup",
+          "acme/toolbox: renamed to acme/tools, whose wiki is gone or can no longer be read; the snapshot keeps the wiki's last backup",
           "1 repository or wiki could not be listed; the snapshot keeps their last backup, if any",
         ]);
-        // Renamed: the old name leaves the snapshot, unless the new name could not be listed now.
+        // Renamed: a file of the old name leaves the snapshot once the last snapshot holds the new name's.
         expect(listing.keep!("acme/website.bundle")).toBe(false);
-        expect(listing.keep!("acme/website.wiki.bundle")).toBe(false);
+        expect(listing.keep!("acme/toolbox.bundle")).toBe(false);
         expect(listing.keep!("acme/retired.bundle")).toBe(false);
+        // Until then it stays: the new name's wiki is downloaded only now, acme/locked could not be listed,
+        // acme/tools has no wiki.
+        expect(listing.keep!("acme/website.wiki.bundle")).toBe(true);
         expect(listing.keep!("acme/locked-old.bundle")).toBe(true);
+        expect(listing.keep!("acme/toolbox.wiki.bundle")).toBe(true);
+        // Moved away or gone: kept.
         expect(listing.keep!("acme/handed.bundle")).toBe(true);
         expect(listing.keep!("acme/deleted.bundle")).toBe(true);
         // Only the names the listing no longer shows are looked up.
@@ -565,19 +578,21 @@ describe("the GitHub source", () => {
           "/repos/acme/handed",
           "/repos/acme/locked-old",
           "/repos/acme/retired",
+          "/repos/acme/toolbox",
           "/repos/acme/website",
         ]);
 
         const tested = organizationApi(
           [
             { full_name: "acme/site", archived: false, size: 1 },
+            { full_name: "acme/tools", archived: false, size: 1 },
             { full_name: "acme/old", archived: true, size: 1 },
           ],
           0,
           renamed,
         );
         expect((await testGithub(sourceOf([], "acme"), endpoints(tested.api))).message).toBe(
-          "GitHub answers: 1 repository and 1 wiki to back up. 2 repositories were renamed since the last backup (acme/retired → acme/old, acme/website → acme/site); runs follow the new names; 3 repositories of the last backup are no longer listed for the token (acme/deleted, acme/handed → other/handed, acme/locked-old → acme/locked); runs keep their last backup; 1 archived repository is left out.",
+          "GitHub answers: 2 repositories and 1 wiki to back up. 3 repositories were renamed since the last backup (acme/retired → acme/old, acme/toolbox → acme/tools, acme/website → acme/site); runs follow the new names; 3 repositories of the last backup are no longer listed for the token (acme/deleted, acme/handed → other/handed, acme/locked-old → acme/locked); runs keep their last backup; 1 archived repository is left out.",
         );
       } finally {
         await rm(copy, { recursive: true, force: true });

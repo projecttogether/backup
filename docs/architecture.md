@@ -237,8 +237,9 @@ ls-remote` per repository and wiki (six at a time) lists the refs; an
   kept, and the run fails when none can be listed. A bundle of the last
   snapshot that the organization's listing no longer shows is looked up by
   its name (`GET /repos/{owner}/{repo}`, which GitHub redirects for a
-  renamed or moved repository): renamed to a repository of the listing, it
-  leaves the snapshot; otherwise it is kept, with a warning.
+  renamed or moved repository): renamed to a repository of the listing,
+  each of its files (bundle, wiki) leaves the snapshot once the copy holds
+  the new name's; otherwise it is kept, with a warning.
 - **HubSpot:** `sources/hubspot.ts`, with a service key (or a legacy
   private app's token), at most three requests at a time and about nine a
   second; a 429 holds back every request, also those already waiting

@@ -186,8 +186,8 @@ function SkipDetail({ skip }: { skip: Partial<Skip> }) {
 /** Repositories the overview names; the edit page has all of them. */
 const SHOWN_REPOSITORIES = 10;
 
-/** What went wrong in the last backup that failed or ended with warnings, so the status says why. */
-function LastRunProblems({ run }: { run: NonNullable<Source["lastRun"]> }) {
+/** What went wrong in the last backup that failed or ended with warnings: why the status says so. */
+function LastRunProblems({ run }: { run: NonNullable<Source["lastFinishedRun"]> }) {
   const t = useT(messages);
   if (run.status !== "failed" && run.status !== "warning") return null;
   return (
@@ -555,7 +555,7 @@ function SourceView({ source }: { source: Source }) {
         }
       />
       {testResult ? <TestResult result={testResult} onDismiss={() => setTestResult(null)} /> : null}
-      {source.lastRun ? <LastRunProblems run={source.lastRun} /> : null}
+      {source.lastFinishedRun ? <LastRunProblems run={source.lastFinishedRun} /> : null}
       <OverviewCard source={source} />
       {source.kind === "app" ? <AgentCard source={source} onNewToken={() => setConfirmToken(true)} /> : null}
       <SnapshotsCard source={source} />

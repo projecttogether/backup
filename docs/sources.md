@@ -226,9 +226,10 @@ pointers only.
      are left out: a repository that is archived later leaves the next
      snapshot, and older snapshots keep it until the retention forgets
      them. A repository renamed within the organization is backed up
-     under its new name from then on: the old name leaves the next
-     snapshot (the log says so; older snapshots keep it until the
-     retention forgets them). A repository that the list no longer shows
+     under its new name from then on (the log says so): the old name
+     leaves the snapshots once one holds the new name, and older
+     snapshots keep it until the retention forgets them. A repository
+     that the list no longer shows
      otherwise (deleted, moved to another owner, or out of the token's
      reach) keeps its last backup: the run ends with a warning, and
      **Test** names it. A new fine-grained token that waits for the

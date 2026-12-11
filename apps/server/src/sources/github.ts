@@ -610,9 +610,7 @@ export function githubOutline(
         }
       }
       if (config.organization !== null) {
-        const unread = new Set(
-          checked.filter((item) => item.refs.state !== "refs").map((item) => item.repository.toLowerCase()),
-        );
+        const listed = new Set(items.map((item) => item.path.toLowerCase()));
         const missing = await missingRepositories(
           copy,
           config.organization,
@@ -623,22 +621,38 @@ export function githubOutline(
         );
         for (const item of missing) {
           const { repository } = item;
-          if (item.state === "renamed") {
-            // The new name holds the same repository: the old name's bundle leaves the snapshot,
-            // unless the new name could not be listed now.
-            await options.log(
-              selection.archived.has(item.name.toLowerCase())
-                ? `${repository} was renamed to ${item.name}, which is archived: it is left out`
-                : `${repository} was renamed to ${item.name}: it is backed up under its new name`,
-            );
-            if (!unread.has(item.name.toLowerCase())) continue;
-          } else {
-            warnings.push(
-              item.state === "moved"
-                ? `${repository}: GitHub now calls it ${item.name}, which this source does not back up; the snapshot keeps its last backup`
-                : `${repository}: GitHub no longer lists it (deleted, or out of the token's reach); the snapshot keeps its last backup`,
-            );
+          if (item.state === "renamed" && selection.archived.has(item.name.toLowerCase())) {
+            // Archived under its new name: left out, as every archived repository.
+            await options.log(`${repository} was renamed to ${item.name}, which is archived: it is left out`);
+            continue;
           }
+          if (item.state === "renamed") {
+            await options.log(
+              `${repository} was renamed to ${item.name}: it is backed up under its new name`,
+            );
+            // Each file of the old name (its bundle, its wiki's) leaves the snapshot only once the
+            // last snapshot holds the new name's: until then, a failed download would lose both.
+            for (const [old, now, wiki] of [
+              [bundlePath(repository), bundlePath(item.name), false],
+              [wikiPath(repository), wikiPath(item.name), true],
+            ] as const) {
+              if (!(await inCopy(copy, old)) || (await inCopy(copy, now))) continue;
+              keep(old);
+              // Neither downloaded now nor of unknown state (an error says so): the new name has none.
+              if (listed.has(now.toLowerCase()) || kept.has(now.toLowerCase())) continue;
+              warnings.push(
+                wiki
+                  ? `${repository}: renamed to ${item.name}, whose wiki is gone or can no longer be read; the snapshot keeps the wiki's last backup`
+                  : `${repository}: renamed to ${item.name}, which has nothing to back up; the snapshot keeps its last backup`,
+              );
+            }
+            continue;
+          }
+          warnings.push(
+            item.state === "moved"
+              ? `${repository}: GitHub now calls it ${item.name}, which this source does not back up; the snapshot keeps its last backup`
+              : `${repository}: GitHub no longer lists it (deleted, or out of the token's reach); the snapshot keeps its last backup`,
+          );
           keep(bundlePath(repository));
           keep(wikiPath(repository));
         }
