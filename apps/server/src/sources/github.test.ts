@@ -609,6 +609,29 @@ describe("the GitHub source", () => {
       }
     });
 
+    it("keeps a renamed repository's old name while the new name is held only in another case", async () => {
+      // The last snapshot holds acme/Tools.bundle; GitHub now writes the name acme/tools.
+      const copy = stagingDir(SOURCE_ID);
+      await mkdir(path.join(copy, "acme"), { recursive: true });
+      const held = ["acme/toolbox.bundle", "acme/Tools.bundle"];
+      for (const file of held) await writeFile(path.join(copy, file), "");
+      try {
+        const { api } = organizationApi([{ full_name: "acme/tools", archived: false, size: 1 }], 0, {
+          "acme/toolbox": "acme/tools",
+        });
+        const listing = await organizationOutline("acme", api).list(
+          new Map(held.map((file) => [file, "version"])),
+        );
+        expect(listing.items.map((item) => item.path)).toEqual(["acme/tools.bundle"]);
+        // acme/Tools.bundle leaves the snapshot under that path: should acme/tools.bundle fail now,
+        // acme/toolbox.bundle still holds the repository.
+        expect(listing.keep!("acme/toolbox.bundle")).toBe(true);
+        expect(listing.warnings).toEqual([]);
+      } finally {
+        await rm(copy, { recursive: true, force: true });
+      }
+    });
+
     it("fails without saving when GitHub does not list the organization, or it has no active repository", async () => {
       const missing = organizationApi([]);
       expect(await testGithub(sourceOf([], "acme-other"), endpoints(missing.api))).toMatchObject({

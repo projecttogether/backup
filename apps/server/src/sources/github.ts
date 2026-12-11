@@ -613,8 +613,6 @@ export function githubOutline(
       }
       if (config.organization !== null) {
         const listed = new Set(items.map((item) => item.path.toLowerCase()));
-        /** Files the last snapshot holds (the copy may also hold a download a restart cut short). */
-        const held = new Set([...previous.keys()].map((file) => file.toLowerCase()));
         const missing = await missingRepositories(
           copy,
           config.organization,
@@ -635,13 +633,16 @@ export function githubOutline(
               `${repository} was renamed to ${item.name}: it is backed up under its new name`,
             );
             // Each file of the old name (its bundle, its wiki's) leaves the snapshot only once the
-            // last snapshot holds the new name's: until then, a failed download would lose both. A
-            // wiki kept so is found again by its name alone (unlisted).
+            // last snapshot (`previous`, not the copy, which may hold a download a restart cut short)
+            // holds the new name's under the very path this run lists: the snapshot keeps files by
+            // their exact path, so a new name whose case changed since is not secured yet. Until
+            // then, a failed download would lose both. A wiki kept so is found again by its name
+            // alone (unlisted).
             for (const [old, now, wiki] of [
               [bundlePath(repository), bundlePath(item.name), false],
               [wikiPath(repository), wikiPath(item.name), true],
             ] as const) {
-              if (!(await inCopy(copy, old)) || held.has(now.toLowerCase())) continue;
+              if (!(await inCopy(copy, old)) || previous.has(now)) continue;
               keep(old);
               // Neither downloaded now nor of unknown state (an error says so): the new name has none.
               if (listed.has(now.toLowerCase()) || kept.has(now.toLowerCase())) continue;
