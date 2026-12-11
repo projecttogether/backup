@@ -390,8 +390,15 @@ describe("the GitHub source", () => {
   });
 
   describe("for an organization", () => {
-    /** The organization's listing, 100 a page: these repositories, then as many archived ones as asked. */
-    const organizationApi = (repositories: object[], archivedExtra = 0) => {
+    /**
+     * The organization's listing, 100 a page: these repositories, then as many archived ones as asked;
+     * and the new names of renamed or moved repositories.
+     */
+    const organizationApi = (
+      repositories: object[],
+      archivedExtra = 0,
+      renamed: Record<string, string> = {},
+    ) => {
       const all = [
         ...repositories,
         ...Array.from({ length: archivedExtra }, (_, index) => ({
@@ -405,6 +412,11 @@ describe("the GitHub source", () => {
         const url = new URL(String(input));
         requests.push(`${url.pathname}${url.search}`);
         expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+        // GitHub redirects the old name of a renamed or moved repository; fetch follows.
+        const name = url.pathname.startsWith("/repos/")
+          ? renamed[url.pathname.slice("/repos/".length)]
+          : undefined;
+        if (name) return Response.json({ full_name: name });
         if (url.pathname !== "/orgs/acme/repos") return new Response("{}", { status: 404 });
         const page = Number(url.searchParams.get("page"));
         return new Response(JSON.stringify(all.slice((page - 1) * 100, page * 100)), {
@@ -479,13 +491,93 @@ describe("the GitHub source", () => {
         ]);
         const listing = await organizationOutline("acme", api).list(new Map());
         expect(listing.warnings).toContain(
-          "acme/private: GitHub no longer lists it (deleted, moved, or out of the token's reach); the snapshot keeps its last backup",
+          "acme/private: GitHub no longer lists it (deleted, or out of the token's reach); the snapshot keeps its last backup",
         );
         expect(listing.keep!("acme/private.bundle")).toBe(true);
         expect(listing.keep!("acme/private.wiki.bundle")).toBe(true);
         expect(listing.keep!("acme/old.bundle")).toBe(false);
         expect((await testGithub(sourceOf([], "acme"), endpoints(api))).message).toBe(
           "GitHub answers: 1 repository and 1 wiki to back up. 1 repository of the last backup is no longer listed for the token (acme/private); runs keep its last backup; 1 archived repository is left out.",
+        );
+      } finally {
+        await rm(copy, { recursive: true, force: true });
+      }
+    });
+
+    it("follows a repository renamed within the organization, and keeps one moved away or gone", async () => {
+      const copy = stagingDir(SOURCE_ID);
+      await mkdir(path.join(copy, "acme"), { recursive: true });
+      for (const file of [
+        "acme/site.bundle",
+        "acme/website.bundle",
+        "acme/website.wiki.bundle",
+        "acme/retired.bundle",
+        "acme/locked-old.bundle",
+        "acme/handed.bundle",
+        "acme/deleted.bundle",
+      ]) {
+        await writeFile(path.join(copy, file), "");
+      }
+      const renamed = {
+        "acme/website": "acme/site",
+        "acme/retired": "acme/old",
+        "acme/locked-old": "acme/locked",
+        "acme/handed": "other/handed",
+      };
+      try {
+        // acme/locked is listed, but git cannot list its refs now.
+        const { requests, api } = organizationApi(
+          [
+            { full_name: "acme/site", archived: false, size: 1 },
+            { full_name: "acme/tools", archived: false, size: 1 },
+            { full_name: "acme/locked", archived: false, size: 1 },
+            { full_name: "acme/old", archived: true, size: 1 },
+          ],
+          0,
+          renamed,
+        );
+        const log: string[] = [];
+        const listing = await organizationOutline("acme", api, async (line) => void log.push(line)).list(
+          new Map(),
+        );
+        expect(log).toEqual(
+          expect.arrayContaining([
+            "acme/locked-old was renamed to acme/locked: it is backed up under its new name",
+            "acme/retired was renamed to acme/old, which is archived: it is left out",
+            "acme/website was renamed to acme/site: it is backed up under its new name",
+          ]),
+        );
+        expect(listing.warnings).toEqual([
+          "acme/deleted: GitHub no longer lists it (deleted, or out of the token's reach); the snapshot keeps its last backup",
+          "acme/handed: GitHub now calls it other/handed, which this source does not back up; the snapshot keeps its last backup",
+          "1 repository or wiki could not be listed; the snapshot keeps their last backup, if any",
+        ]);
+        // Renamed: the old name leaves the snapshot, unless the new name could not be listed now.
+        expect(listing.keep!("acme/website.bundle")).toBe(false);
+        expect(listing.keep!("acme/website.wiki.bundle")).toBe(false);
+        expect(listing.keep!("acme/retired.bundle")).toBe(false);
+        expect(listing.keep!("acme/locked-old.bundle")).toBe(true);
+        expect(listing.keep!("acme/handed.bundle")).toBe(true);
+        expect(listing.keep!("acme/deleted.bundle")).toBe(true);
+        // Only the names the listing no longer shows are looked up.
+        expect(requests.filter((request) => request.startsWith("/repos/")).sort()).toEqual([
+          "/repos/acme/deleted",
+          "/repos/acme/handed",
+          "/repos/acme/locked-old",
+          "/repos/acme/retired",
+          "/repos/acme/website",
+        ]);
+
+        const tested = organizationApi(
+          [
+            { full_name: "acme/site", archived: false, size: 1 },
+            { full_name: "acme/old", archived: true, size: 1 },
+          ],
+          0,
+          renamed,
+        );
+        expect((await testGithub(sourceOf([], "acme"), endpoints(tested.api))).message).toBe(
+          "GitHub answers: 1 repository and 1 wiki to back up. 2 repositories were renamed since the last backup (acme/retired → acme/old, acme/website → acme/site); runs follow the new names; 3 repositories of the last backup are no longer listed for the token (acme/deleted, acme/handed → other/handed, acme/locked-old → acme/locked); runs keep their last backup; 1 archived repository is left out.",
         );
       } finally {
         await rm(copy, { recursive: true, force: true });
