@@ -643,6 +643,22 @@ export async function prune(repository: Repository, signal?: AbortSignal) {
   });
 }
 
+/**
+ * Removes stale locks (`restic unlock`): locks that no running restic holds.
+ * restic renews its locks every 5 minutes, so a lock older than 30 minutes,
+ * or one of this host whose process ended, is stale; live locks stay. A
+ * stale lock never goes away by itself: every command that needs the
+ * repository to itself (tag, forget, prune) would wait for it and fail.
+ * Returns how many locks it removed.
+ */
+export async function removeStaleLocks(repository: Repository, signal?: AbortSignal): Promise<number> {
+  const timeout = AbortSignal.timeout(120_000);
+  const result = await runOrThrow(repository, ["unlock"], "Stale locks could not be removed", {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  return Number(/successfully removed (\d+) lock/.exec(result.stdout)?.[1] ?? 0);
+}
+
 /** The pack files that `restic check` reports as listed in the index but missing from the bucket. */
 export function parseMissingPacks(output: string): string[] {
   return [...new Set([...output.matchAll(/pack ([0-9a-f]{64}): does not exist/g)].map((match) => match[1]!))];

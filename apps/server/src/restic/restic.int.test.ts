@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getDb } from "../db/client";
 import { openRepository } from "../target/target";
-import { createUser, resetDatabase, setUpTarget } from "../test/helpers";
+import { createUser, eventually, leaveStaleLock, locksOf, resetDatabase, setUpTarget } from "../test/helpers";
 import { DEFAULT_RETENTION } from "@backup/shared/api/schedule";
-import { forgetByPolicy, listSnapshots, runRestic, startStreamBackup, type Repository } from "./restic";
+import {
+  forgetByPolicy,
+  listSnapshots,
+  removeStaleLocks,
+  runRestic,
+  startStreamBackup,
+  type Repository,
+} from "./restic";
 
 describe("a stream backup", () => {
   beforeEach(resetDatabase);
@@ -23,6 +30,25 @@ describe("a stream backup", () => {
     await complete.write(Buffer.alloc(1024, 1));
     const result = await complete.finish();
     expect(result.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("stale locks", () => {
+  beforeEach(resetDatabase);
+
+  it("removes the lock of a restic that was killed, never the lock of one that runs", async () => {
+    await setUpTarget(await createUser());
+    const repository = await openRepository(getDb());
+    await leaveStaleLock(repository);
+    const live = await startStreamBackup(repository, { tag: "source:live", filename: "backup.tar" });
+    await eventually(async () => ((await locksOf(repository)).length === 2 ? true : undefined));
+
+    expect(await removeStaleLocks(repository)).toBe(1);
+    expect(await locksOf(repository)).toHaveLength(1);
+    await live.write(Buffer.alloc(1024, 1));
+    expect((await live.finish()).snapshotId).toMatch(/^[0-9a-f]{64}$/);
+    expect(await locksOf(repository)).toEqual([]);
+    expect(await removeStaleLocks(repository)).toBe(0);
   });
 });
 

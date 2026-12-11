@@ -9,7 +9,15 @@ import { runs, sources } from "../db/schema";
 import { resetConfigForTests } from "../config";
 import { listSnapshots, runRestic, SELF_TAG } from "../restic/restic";
 import { openRepository } from "../target/target";
-import { createUser, eventually, request, resetDatabase, setUpTarget } from "../test/helpers";
+import {
+  createUser,
+  eventually,
+  leaveStaleLock,
+  locksOf,
+  request,
+  resetDatabase,
+  setUpTarget,
+} from "../test/helpers";
 import { claimNextRun, executeNext, failInterruptedRuns, pgEnv } from "./execute";
 import { AGENT_PICKUP_MS, expireAgentRuns, planRuns } from "./scheduler";
 
@@ -97,6 +105,26 @@ describe("the worker", () => {
       expect.arrayContaining([expect.stringMatching(/recovery kit/)]),
     );
   });
+
+  it("removes a stale lock before a run, so the upkeep does not wait for it", async () => {
+    const admin = await createUser();
+    await setUpTarget(admin);
+    const repository = await openRepository(getDb());
+    // A backup's lock that no restic holds any more; prune needs the repository to
+    // itself and would wait for the lock for up to 2 hours, holding back the backups.
+    await leaveStaleLock(repository);
+    const [queued] = await getDb()
+      .insert(runs)
+      .values({ kind: "maintenance", sourceId: null, trigger: "manual" })
+      .returning();
+
+    // Still waiting after 20 seconds, the upkeep would stop and go back into the queue.
+    await executeNext(getDb(), AbortSignal.timeout(20_000));
+    const [upkeep] = await getDb().select().from(runs).where(eq(runs.id, queued!.id));
+    expect(upkeep).toMatchObject({ status: "succeeded", error: null });
+    expect(upkeep!.log.join("\n")).toMatch(/Removed 1 stale lock\(s\) from the repository/);
+    expect(await locksOf(repository)).toEqual([]);
+  }, 60_000);
 
   it("ends a run that was left running, so the next ones start", async () => {
     // As after a database outage at the end of a run: its end was never saved.
