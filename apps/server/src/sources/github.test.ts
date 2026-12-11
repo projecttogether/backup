@@ -505,12 +505,11 @@ describe("the GitHub source", () => {
     });
 
     it("follows a repository renamed within the organization, and keeps one moved away or gone", async () => {
-      // The copy holds the last snapshot's files: acme/site and acme/tools under their new names
-      // already, acme/locked not yet.
+      // The last snapshot holds acme/tools under its new name already; acme/site's download was cut
+      // short by a restart (in the copy, not in the snapshot); acme/locked has none yet.
       const copy = stagingDir(SOURCE_ID);
       await mkdir(path.join(copy, "acme"), { recursive: true });
-      for (const file of [
-        "acme/site.bundle",
+      const held = [
         "acme/tools.bundle",
         "acme/website.bundle",
         "acme/website.wiki.bundle",
@@ -520,9 +519,11 @@ describe("the GitHub source", () => {
         "acme/locked-old.bundle",
         "acme/handed.bundle",
         "acme/deleted.bundle",
-      ]) {
+      ];
+      for (const file of [...held, "acme/site.bundle"]) {
         await writeFile(path.join(copy, file), "");
       }
+      const previous = new Map(held.map((file) => [file, "version"]));
       const renamed = {
         "acme/website": "acme/site",
         "acme/toolbox": "acme/tools",
@@ -544,7 +545,7 @@ describe("the GitHub source", () => {
         );
         const log: string[] = [];
         const listing = await organizationOutline("acme", api, async (line) => void log.push(line)).list(
-          new Map(),
+          previous,
         );
         expect(log).toEqual(
           expect.arrayContaining([
@@ -561,11 +562,11 @@ describe("the GitHub source", () => {
           "1 repository or wiki could not be listed; the snapshot keeps their last backup, if any",
         ]);
         // Renamed: a file of the old name leaves the snapshot once the last snapshot holds the new name's.
-        expect(listing.keep!("acme/website.bundle")).toBe(false);
         expect(listing.keep!("acme/toolbox.bundle")).toBe(false);
         expect(listing.keep!("acme/retired.bundle")).toBe(false);
-        // Until then it stays: the new name's wiki is downloaded only now, acme/locked could not be listed,
-        // acme/tools has no wiki.
+        // Until then it stays: acme/site's download was cut short, its wiki is downloaded only now,
+        // acme/locked could not be listed, acme/tools has no wiki.
+        expect(listing.keep!("acme/website.bundle")).toBe(true);
         expect(listing.keep!("acme/website.wiki.bundle")).toBe(true);
         expect(listing.keep!("acme/locked-old.bundle")).toBe(true);
         expect(listing.keep!("acme/toolbox.wiki.bundle")).toBe(true);
@@ -581,6 +582,15 @@ describe("the GitHub source", () => {
           "/repos/acme/toolbox",
           "/repos/acme/website",
         ]);
+
+        // The next run: acme/toolbox's bundle left the snapshot, its wiki is still found and kept.
+        await rm(path.join(copy, "acme/toolbox.bundle"));
+        previous.delete("acme/toolbox.bundle");
+        const next = await organizationOutline("acme", api).list(previous);
+        expect(next.keep!("acme/toolbox.wiki.bundle")).toBe(true);
+        expect(next.warnings).toContain(
+          "acme/toolbox: renamed to acme/tools, whose wiki is gone or can no longer be read; the snapshot keeps the wiki's last backup",
+        );
 
         const tested = organizationApi(
           [

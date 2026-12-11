@@ -273,23 +273,25 @@ function selectRepositories(
 }
 
 /**
- * The organization's repositories that the last snapshot holds (their bundles in the copy) and that
- * its listing no longer shows, not even as archived: renamed, moved, deleted, or out of the token's
- * reach (a new token that waits for the organization's approval sees only public ones).
+ * The organization's repositories that the last snapshot holds (their bundles in the copy, or only
+ * their wikis') and that its listing no longer shows, not even as archived: renamed, moved, deleted,
+ * or out of the token's reach (a new token that waits for the organization's approval sees only
+ * public ones).
  */
 async function unlisted(copy: string, organization: string, selection: Selection): Promise<string[]> {
   const listed = new Set(selection.repositories.map((name) => name.toLowerCase()));
-  const found: string[] = [];
+  const found = new Map<string, string>();
   for (const owner of await readdir(copy, { withFileTypes: true }).catch(() => [])) {
     if (!owner.isDirectory() || owner.name.toLowerCase() !== organization.toLowerCase()) continue;
     for (const file of await readdir(path.join(copy, owner.name)).catch(() => [])) {
-      if (!file.endsWith(".bundle") || file.endsWith(".wiki.bundle")) continue;
-      const repository = `${owner.name}/${file.slice(0, -".bundle".length)}`;
+      if (!file.endsWith(".bundle")) continue;
+      const name = file.slice(0, -(file.endsWith(".wiki.bundle") ? ".wiki.bundle" : ".bundle").length);
+      const repository = `${owner.name}/${name}`;
       const key = repository.toLowerCase();
-      if (!listed.has(key) && !selection.archived.has(key)) found.push(repository);
+      if (!listed.has(key) && !selection.archived.has(key) && !found.has(key)) found.set(key, repository);
     }
   }
-  return found.sort();
+  return [...found.values()].sort();
 }
 
 /**
@@ -545,7 +547,7 @@ export function githubOutline(
     // A repository whose size GitHub does not say, and a wiki, may be of any size:
     // each is a part of its own (planParts).
     unknownSize: Number.MAX_SAFE_INTEGER,
-    async list() {
+    async list(previous) {
       const selection = await selectRepositories(config, token, endpoints, options.signal);
       const { repositories, sizes } = selection;
       const archived = selection.archived.size;
@@ -611,6 +613,8 @@ export function githubOutline(
       }
       if (config.organization !== null) {
         const listed = new Set(items.map((item) => item.path.toLowerCase()));
+        /** Files the last snapshot holds (the copy may also hold a download a restart cut short). */
+        const held = new Set([...previous.keys()].map((file) => file.toLowerCase()));
         const missing = await missingRepositories(
           copy,
           config.organization,
@@ -631,12 +635,13 @@ export function githubOutline(
               `${repository} was renamed to ${item.name}: it is backed up under its new name`,
             );
             // Each file of the old name (its bundle, its wiki's) leaves the snapshot only once the
-            // last snapshot holds the new name's: until then, a failed download would lose both.
+            // last snapshot holds the new name's: until then, a failed download would lose both. A
+            // wiki kept so is found again by its name alone (unlisted).
             for (const [old, now, wiki] of [
               [bundlePath(repository), bundlePath(item.name), false],
               [wikiPath(repository), wikiPath(item.name), true],
             ] as const) {
-              if (!(await inCopy(copy, old)) || (await inCopy(copy, now))) continue;
+              if (!(await inCopy(copy, old)) || held.has(now.toLowerCase())) continue;
               keep(old);
               // Neither downloaded now nor of unknown state (an error says so): the new name has none.
               if (listed.has(now.toLowerCase()) || kept.has(now.toLowerCase())) continue;

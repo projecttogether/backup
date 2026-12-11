@@ -141,6 +141,7 @@ describe("GitHub backups through an outline, with the real git and restic", () =
 
   it("backs up an organization's repositories that are not archived, drops one once it is, and follows a rename", async () => {
     await publish("acme/site", "index.html");
+    await publish("acme/site.wiki", "Home.md");
     await publish("acme/tools", "tool.sh");
     await publish("acme/old", "old.txt");
     await publish("acme/docs", "docs.md");
@@ -206,13 +207,15 @@ describe("GitHub backups through an outline, with the real git and restic", () =
     );
 
     // Renamed within the organization: backed up under the new name, and the old name leaves the
-    // snapshot once one holds the new name.
+    // snapshot once one holds the new name. The new name has no wiki: the old one stays.
     await publish("acme/home", "index.html");
     listed.push("acme/home");
     renamed.set("acme/site", "acme/home");
+    const wikiKept =
+      "acme/site: renamed to acme/home, whose wiki is gone or can no longer be read; the snapshot keeps the wiki's last backup";
     const fourth = await run(organization());
     expect(fourth.log).toContain("acme/site was renamed to acme/home: it is backed up under its new name");
-    expect(fourth.warnings).toEqual([]);
+    expect(fourth.warnings).toEqual([wikiKept]);
     expect(await bundleRefs(fourth.snapshotId, "acme/home.bundle")).toEqual(
       sh(["ls-remote", path.join(base, "acme/home.git")])
         .trim()
@@ -223,11 +226,17 @@ describe("GitHub backups through an outline, with the real git and restic", () =
       await bundleRefs(first.snapshotId, "acme/site.bundle"),
     );
     const fifth = await run(organization());
-    expect(fifth.warnings).toEqual([]);
+    expect(fifth.warnings).toEqual([wikiKept]);
     expect(await copy("acme/site.bundle")).toBe(false);
     await expect(bundleRefs(fifth.snapshotId, "acme/site.bundle")).rejects.toThrow();
     expect(await bundleRefs(fifth.snapshotId, "acme/home.bundle")).toEqual(
       await bundleRefs(fourth.snapshotId, "acme/home.bundle"),
     );
-  }, 120_000);
+    // Only the old wiki is left of the old name: still found, still kept.
+    const sixth = await run(organization());
+    expect(sixth.warnings).toEqual([wikiKept]);
+    expect(await bundleRefs(sixth.snapshotId, "acme/site.wiki.bundle")).toEqual(
+      await bundleRefs(first.snapshotId, "acme/site.wiki.bundle"),
+    );
+  }, 180_000);
 });
